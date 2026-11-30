@@ -66,7 +66,8 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
 - ANPR, plate numbers, vehicle registration; any customer data (name, phone)
 - Parking duration, time tracking, hourly or time-based fees
 - Ticket dispenser integration (operators hand tickets over); other printers
-  (beyond Android printing and the Nexgo printer on Nexgo devices)
+  (beyond Android printing, the Nexgo printer on Nexgo devices and the Morefun
+  YSDK printer on Paystack's Morefun debug terminal)
 - Card reading on Nexgo devices (card payment stays the Paystack checkout;
   in-person card payment is the M960's, Phase 2)
 - Card reading, payment mode (workmode 1) and the YSDK scanner on the Morefun
