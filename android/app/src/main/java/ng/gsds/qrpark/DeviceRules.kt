@@ -115,3 +115,38 @@ class TicketPrintAction(private val printer: TicketPrinter, private val paper: T
         return true
     }
 }
+
+// ------------------------------------------------ MORE-1: a terminal print service
+
+/**
+ * A terminal print service's login result: 0 (signed in, the service holds its
+ * card file) and 2 (signed in without it) are both success; anything else,
+ * or no answer (null), is a failure. Then the app behaves as the standard
+ * build: Android printing.
+ */
+fun terminalLoginOk(code: Int?): Boolean = code == 0 || code == 2
+
+/** The service's "no printer" code. Every other failure code (no paper -1005, busy -1004, ...) is a plain failure. */
+const val TERMINAL_NO_PRINTER = -1012
+
+/**
+ * A terminal print's outcome, from the service's three answers: the login,
+ * the print call's return, and the print listener's result (null when the
+ * listener never answered). SENT only when the login succeeded and both the
+ * call and the listener said 0. "No printer" is NO_PRINTER; everything else,
+ * including out of paper, busy, too hot and no answer, is FAILED, which the
+ * screen shows as "Printing failed. Tap Print to try again."
+ */
+fun terminalPrintOutcome(login: Int?, start: Int?, result: Int?): TicketPrinter.Outcome = when {
+    !terminalLoginOk(login) -> TicketPrinter.Outcome.FAILED
+    start == TERMINAL_NO_PRINTER || result == TERMINAL_NO_PRINTER -> TicketPrinter.Outcome.NO_PRINTER
+    start == 0 && result == 0 -> TicketPrinter.Outcome.SENT
+    else -> TicketPrinter.Outcome.FAILED
+}
+
+/**
+ * The debug-only line for Paystack's test call: the three return codes and
+ * nothing else. It is built from numbers only, so it cannot carry a token.
+ */
+fun terminalDebugLine(login: Int?, start: Int?, result: Int?): String =
+    "login ${login ?: "-"} · printImage ${start ?: "-"} · result ${result ?: "-"}"

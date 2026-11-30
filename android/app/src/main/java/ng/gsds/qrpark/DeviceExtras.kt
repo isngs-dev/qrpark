@@ -27,6 +27,16 @@ interface DeviceExtras {
 
     /** The screen that scans with the device's own scanner once it has answered; else null. */
     fun scanIntent(context: Context): Intent?
+
+    /** The ticket screen has closed: end any session the device's printer needs (MORE-1: logout). */
+    fun printScreenClosed()
+
+    /**
+     * MORE-1, debug builds only: the device printer's last return codes, for
+     * a test call with the vendor. Numbers only, never a token. Null when the
+     * build has nothing to show.
+     */
+    fun printDebugLine(): String?
 }
 
 /**

@@ -162,4 +162,39 @@ class DeviceRulesTest {
         assertTrue(next is ScanNext.Deliver)
         assertFalse(next.toString().contains("SECRET"))
     }
+
+    // ------------------------------------------------ MORE-1: a terminal print service
+
+    @Test fun `a terminal login of 0 or 2 is success, anything else or no answer a failure`() {
+        assertTrue(terminalLoginOk(0))
+        assertTrue(terminalLoginOk(2))
+        assertFalse(terminalLoginOk(1))
+        assertFalse(terminalLoginOk(-1))
+        assertFalse(terminalLoginOk(-4))
+        assertFalse(terminalLoginOk(null))
+    }
+
+    @Test fun `a terminal print is SENT only on login ok, printImage 0 and a listener result of 0`() {
+        val sent = TicketPrinter.Outcome.SENT
+        val failed = TicketPrinter.Outcome.FAILED
+        assertEquals(sent, terminalPrintOutcome(login = 0, start = 0, result = 0))
+        assertEquals(sent, terminalPrintOutcome(login = 2, start = 0, result = 0))
+        assertEquals("login failed", failed, terminalPrintOutcome(login = 1, start = 0, result = 0))
+        assertEquals("no login answer", failed, terminalPrintOutcome(login = null, start = 0, result = 0))
+        assertEquals("no listener answer is never success", failed, terminalPrintOutcome(login = 0, start = 0, result = null))
+        assertEquals("no paper", failed, terminalPrintOutcome(login = 0, start = 0, result = -1005))
+        assertEquals("busy", failed, terminalPrintOutcome(login = 0, start = -1004, result = null))
+        assertEquals("print failure", failed, terminalPrintOutcome(login = 0, start = 0, result = -1001))
+        assertEquals("low power", failed, terminalPrintOutcome(login = 0, start = 0, result = -1013))
+        assertEquals(TicketPrinter.Outcome.NO_PRINTER, terminalPrintOutcome(login = 0, start = -1012, result = null))
+        // Every failure reads as the existing plain message.
+        assertEquals("Printing failed. Tap Print to try again.", printOutcomeText(terminalPrintOutcome(0, 0, -1005)))
+    }
+
+    @Test fun `the debug line holds the three codes and nothing else`() {
+        assertEquals("login 0 · printImage 0 · result 0", terminalDebugLine(0, 0, 0))
+        assertEquals("login 2 · printImage -1004 · result -", terminalDebugLine(2, -1004, null))
+        assertEquals("login - · printImage - · result -", terminalDebugLine(null, null, null))
+        assertTrue(Regex("""login -?[0-9-]+ · printImage -?[0-9-]+ · result -?[0-9-]+""").matches(terminalDebugLine(0, -1005, -1005)))
+    }
 }

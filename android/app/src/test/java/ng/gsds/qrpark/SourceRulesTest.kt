@@ -157,11 +157,57 @@ class SourceRulesTest {
     }
 
     @Test
-    fun `no flavour names a device model or reads the model or serial (the Nexgo build finds its device by capability)`() {
-        // The vendor's own package names (com.nexgo...) are allowed in src/nexgo; models are not.
-        val models = Regex("""(?i)\b(M960|MF960|morefun|mino|N86|N5|AF910|P1000|sunmi|pax\b|ingenico|verifone)\b|Build\.(MODEL|SERIAL|getSerial|DEVICE|PRODUCT)|getModel\(|\.model\b""")
+    fun `no flavour names a device model or reads the model or serial (each build finds its device by capability)`() {
+        // MORE-1 changed this test. Was: one regex for every flavour,
+        //   (?i)\b(M960|MF960|morefun|mino|N86|N5|AF910|P1000|sunmi|pax\b|ingenico|verifone)\b|Build\.(...)|getModel\(|\.model\b
+        // which forbade "morefun" even in src/morefun, whose code must import com.morefun.yapi.
+        // Now: model names are forbidden in EVERY flavour (the vendor names are
+        // no longer in this list), and each vendor's own names are allowed in its
+        // own flavour only (the next test).
+        val models = Regex("""(?i)\b(M960|MF960|mino|N86|N5|AF910|P1000|sunmi|pax\b|ingenico|verifone)\b|Build\.(MODEL|SERIAL|getSerial|DEVICE|PRODUCT)|getModel\(|\.model\b""")
         val bad = flavourSources().filter { models.containsMatchIn(stripComments(it.readText())) }.map { it.name }
         assertEquals(emptyList<String>(), bad)
+        assertTrue("the scan found the morefun sources", flavourSources().any { it.name == "MorefunDevice.kt" })
+    }
+
+    @Test
+    fun `each vendor's names appear only in its own flavour, and in no other (and never in the standard build)`() {
+        val vendorNames = mapOf(
+            "nexgo" to Regex("""(?i)\bnexgo\b|com\.nexgo|com\.xgd|\bNexgo[A-Z]"""),
+            "morefun" to Regex("""(?i)\bmorefun\b|com\.morefun|\bMorefun[A-Z]"""),
+        )
+        val bad = flavourSources().flatMap { f ->
+            val flavour = f.path.replace('\\', '/').substringAfter("src/").substringBefore('/')
+            val code = stripComments(f.readText())
+            vendorNames.filterKeys { it != flavour }.filterValues { it.containsMatchIn(code) }.keys.map { "${f.name} ($flavour) names $it" }
+        }
+        assertEquals(emptyList<String>(), bad)
+    }
+
+    @Test
+    fun `MORE-1 - the YSDK login is PAD mode only, with a plain business id, and the session ends with the ticket screen`() {
+        val device = stripComments(File("src/morefun/java/ng/gsds/qrpark/morefun/MorefunDevice.kt").readText())
+        assertTrue(device.contains("const val WORKMODE_PAD = 0"))
+        assertTrue("login sends PAD mode, and only PAD mode", device.contains("putInt(WORKMODE_FIELD, WORKMODE_PAD)"))
+        assertEquals("exactly one work mode is ever set", 1, Regex("""putInt\(\s*WORKMODE_FIELD""").findAll(device).count())
+        assertFalse("payment mode (1) is never set", Regex("""WORKMODE_\w*\s*=\s*1\b|putInt\([^)]*,\s*1\s*\)""").containsMatchIn(device))
+        assertTrue(device.contains("const val LOGIN_BUSINESS_ID = \"00000000\""))
+        assertFalse("no 'key' in the business id's name", Regex("""(?i)const val \w*key\w* = "0+"""").containsMatchIn(device))
+        assertTrue(device.contains("e.login(Bundle().apply { putInt(WORKMODE_FIELD, WORKMODE_PAD) }, LOGIN_BUSINESS_ID)"))
+        assertTrue("the service is found by its action, not a package", device.contains("resolveService(intent"))
+        val flavour = stripComments(File("src/morefun/java/ng/gsds/qrpark/FlavourDevices.kt").readText())
+        assertTrue(flavour.contains("override fun printScreenClosed() = MorefunDevice.logout()"))
+        val ticket = stripComments(File("src/main/java/ng/gsds/qrpark/TicketActivity.kt").readText())
+        assertTrue("the ticket screen ends the session when it closes", Regex("""override fun onDestroy\(\)[\s\S]*?FlavourDevices\.printScreenClosed\(\)""").containsMatchIn(ticket))
+    }
+
+    @Test
+    fun `MORE-1 - the return-code line is for debug builds only, in both places that could show it`() {
+        val ticket = stripComments(File("src/main/java/ng/gsds/qrpark/TicketActivity.kt").readText())
+        assertTrue(ticket.contains("if (BuildConfig.DEBUG) FlavourDevices.printDebugLine()"))
+        assertEquals("printDebugLine is read in one place only", 1, Regex("""printDebugLine\(\)""").findAll(ticket).count())
+        val flavour = stripComments(File("src/morefun/java/ng/gsds/qrpark/FlavourDevices.kt").readText())
+        assertTrue(flavour.contains("if (BuildConfig.DEBUG) terminalDebugLine("))
     }
 
     private fun stripXmlComments(xml: String) = xml.replace(Regex("""<!--[\s\S]*?-->"""), "")

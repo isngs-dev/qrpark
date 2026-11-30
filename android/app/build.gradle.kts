@@ -7,22 +7,27 @@ plugins {
     id("qrpark.apkguard")
 }
 
-// MINO-1: the Nexgo SDK (.aar) is NEVER in the repo. Its path comes from
-// local.properties (git-ignored) or -Pnexgo.aar=..., and must lie outside the
-// repo. Without it only the `standard` flavour exists, and that is what CI
-// builds. See android/BUILDING.md, "Nexgo devices".
+// Vendor SDKs are NEVER in the repo. Each one's path comes from
+// local.properties (git-ignored) or -P<name>=..., and must lie outside the
+// repo. Without one, its flavour does not exist; without both, only the
+// `standard` flavour exists, and that is what CI builds.
+//   nexgo.aar    MINO-1, the Nexgo SDK     (android/BUILDING.md, "Nexgo devices")
+//   morefun.jar  MORE-1, the Morefun YSDK  (android/BUILDING.md, "Paystack's Morefun debug terminal")
 val localProps = Properties().apply {
     rootProject.file("local.properties").takeIf { it.isFile }?.reader()?.use { load(it) }
 }
-val nexgoAar: File? = (providers.gradleProperty("nexgo.aar").orNull ?: localProps.getProperty("nexgo.aar"))
-    ?.takeIf { it.isNotBlank() }?.let { File(it) }
-if (nexgoAar != null) {
-    if (!nexgoAar.isFile) throw GradleException("nexgo.aar is set but does not point to a file.")
+fun vendorSdk(property: String): File? {
+    val file = (providers.gradleProperty(property).orNull ?: localProps.getProperty(property))
+        ?.takeIf { it.isNotBlank() }?.let { File(it) } ?: return null
+    if (!file.isFile) throw GradleException("$property is set but does not point to a file.")
     val repo = rootProject.projectDir.parentFile.canonicalPath + File.separator
-    if (nexgoAar.canonicalPath.startsWith(repo)) {
-        throw GradleException("nexgo.aar must lie outside the repository; the SDK is never kept in it.")
+    if (file.canonicalPath.startsWith(repo)) {
+        throw GradleException("$property must lie outside the repository; the SDK is never kept in it.")
     }
+    return file
 }
+val nexgoAar: File? = vendorSdk("nexgo.aar")
+val morefunJar: File? = vendorSdk("morefun.jar")
 
 // Version, server address and the APK name come from android/build-logic,
 // where the rules are tested. See android/BUILDING.md.
@@ -88,6 +93,8 @@ android {
     productFlavors {
         create("standard") { dimension = "device" }
         create("nexgo") { dimension = "device" }
+        // MORE-1: Paystack's Morefun debug terminal, the YSDK printer only.
+        create("morefun") { dimension = "device" }
     }
 
     buildFeatures {
@@ -126,6 +133,8 @@ dependencies {
 
     // MINO-1: the Nexgo SDK, by path, for the nexgo flavour only (see the top).
     if (nexgoAar != null) add("nexgoImplementation", files(nexgoAar))
+    // MORE-1: the Morefun YSDK, by path, for the morefun flavour only.
+    if (morefunJar != null) add("morefunImplementation", files(morefunJar))
 
     // JVM unit tests for the pure rule files (no Android imports), so they
     // run in seconds with no emulator and no backend.
@@ -139,12 +148,14 @@ tasks.withType<Test>().configureEach {
     inputs.dir("src/debug")
     inputs.dir("src/standard")
     inputs.dir("src/nexgo")
+    inputs.dir("src/morefun")
 }
 
 // Without the SDK the nexgo variants do not exist, so a build without it
 // succeeds and builds the standard app only.
 androidComponents {
     beforeVariants(selector().withFlavor("device" to "nexgo")) { it.enable = nexgoAar != null }
+    beforeVariants(selector().withFlavor("device" to "morefun")) { it.enable = morefunJar != null }
 }
 
 // The APK guard (android/build-logic, ApkGuard*.kt): after every assemble, the
@@ -157,4 +168,5 @@ qrparkApkGuard {
     aapt2.set(File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}/" +
         if (System.getProperty("os.name").startsWith("Windows")) "aapt2.exe" else "aapt2").path)
     nexgoEnabled.set(nexgoAar != null)
+    morefunEnabled.set(morefunJar != null)
 }

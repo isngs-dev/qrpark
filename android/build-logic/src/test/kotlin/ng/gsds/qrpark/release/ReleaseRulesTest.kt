@@ -159,6 +159,10 @@ class ReleaseRulesTest {
         assertEquals("assembleNexgoRelease", assembleTask("release", "nexgo"))
         assertEquals("outputs/apk/nexgo/debug/app-nexgo-debug.apk", builtApkPath("debug", "nexgo"))
         assertEquals("qrpark-0.4.0-b9-abc1234-nexgo-debug.apk", apkFileName(versionNameFor("0.4.0", 9, "abc1234", false), "debug", "nexgo"))
+        // MORE-1: the morefun flavour, the same way.
+        assertEquals("assembleMorefunDebug", assembleTask("debug", "morefun"))
+        assertEquals("outputs/apk/morefun/debug/app-morefun-debug.apk", builtApkPath("debug", "morefun"))
+        assertEquals("qrpark-0.4.0-b9-abc1234-morefun-debug.apk", apkFileName(versionNameFor("0.4.0", 9, "abc1234", false), "debug", "morefun"))
         // The standard names are unchanged.
         assertEquals("qrpark-0.4.0-b9-abc1234-debug.apk", apkFileName(versionNameFor("0.4.0", 9, "abc1234", false), "debug"))
     }
@@ -177,6 +181,16 @@ class ReleaseRulesTest {
         assertEquals(
             listOf("qrpark-0.4.0-b6-0000000-nexgo-debug.apk", "qrpark-0.4.0-b6-0000000-nexgo-debug.apk.sha256"),
             previousApks(folder, "debug", keep = "qrpark-0.4.0-b7-abc1234-nexgo-debug.apk", flavor = "nexgo"),
+        )
+        // MORE-1: a morefun APK takes only the previous morefun APK; a standard one never takes it.
+        val withMorefun = folder + listOf("qrpark-0.4.0-b6-0000000-morefun-debug.apk", "qrpark-0.4.0-b6-0000000-morefun-debug.apk.sha256")
+        assertEquals(
+            listOf("qrpark-0.4.0-b6-0000000-morefun-debug.apk", "qrpark-0.4.0-b6-0000000-morefun-debug.apk.sha256"),
+            previousApks(withMorefun, "debug", keep = "qrpark-0.4.0-b7-abc1234-morefun-debug.apk", flavor = "morefun"),
+        )
+        assertEquals(
+            listOf("qrpark-0.4.0-b6-0000000-debug.apk", "qrpark-0.4.0-b6-0000000-debug.apk.sha256"),
+            previousApks(withMorefun, "debug", keep = "qrpark-0.4.0-b7-abc1234-debug.apk"),
         )
     }
 

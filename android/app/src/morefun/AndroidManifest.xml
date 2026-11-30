@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MORE-1, morefun build only (merged into src/main's manifest). No permission
+  is added: the app keeps INTERNET and CAMERA only, and the APK guard fails
+  the build if any other permission appears.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Not a permission: lets the app find the terminal's YSDK print service
+         by its action (Android 11+ package visibility). No package name. -->
+    <queries>
+        <intent>
+            <action android:name="com.morefun.ysdk.service" />
+        </intent>
+    </queries>
+</manifest>

@@ -43,7 +43,7 @@ class TicketActivity : AppCompatActivity() {
         binding.printButton.setOnClickListener {
             if (!print.press { outcome ->
                     binding.printButton.isEnabled = true
-                    binding.message.text = printOutcomeText(outcome)
+                    binding.message.text = printOutcomeText(outcome) + debugCodes()
                 }
             ) return@setOnClickListener
             if (print.busy) binding.printButton.isEnabled = false
@@ -57,8 +57,14 @@ class TicketActivity : AppCompatActivity() {
     /** Done or Back: the token leaves memory with the screen. */
     override fun onDestroy() {
         if (isFinishing) TicketHolder.current = null
+        // MORE-1: the device's printer session ends with this screen.
+        FlavourDevices.printScreenClosed()
         super.onDestroy()
     }
+
+    /** MORE-1: in a debug build only, the device printer's return codes (numbers, never a token). */
+    private fun debugCodes(): String =
+        if (BuildConfig.DEBUG) FlavourDevices.printDebugLine()?.let { "\n$it" }.orEmpty() else ""
 
     private fun showGone() {
         binding.message.setText(R.string.ticket_gone)

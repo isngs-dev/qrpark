@@ -41,6 +41,7 @@ The app has two build flavours of the one app (same package, `ng.gsds.qrpark`):
 |---|---|---|---|
 | `standard` | every phone, the emulator, CI | `debugApk`, `releaseApk` | `qrpark-<version>-debug.apk` (unchanged) |
 | `nexgo` | Nexgo devices (the Mino 1); on any other phone it behaves as `standard` | `nexgoDebugApk`, `nexgoReleaseApk` | `qrpark-<version>-nexgo-debug.apk` |
+| `morefun` | Paystack's Morefun debug terminal (MORE-1; see below); on any other device it behaves as `standard` | `morefunDebugApk`, `morefunReleaseApk` | `qrpark-<version>-morefun-debug.apk` |
 
 The `nexgo` build prints the ticket on the Nexgo printer and scans with the
 Nexgo scanner (CameraX stays the fallback), once the device's Nexgo service
@@ -68,13 +69,17 @@ has answered. It finds out at run time, never from the model.
 and `install…` wait for it.
 
 It reads the built APK's code and permissions. The build fails if:
-- the **standard** APK holds any vendor class;
+- the **standard** APK holds any vendor class, or a vendor APK holds another
+  vendor's classes (the nexgo APK no Morefun class, the morefun APK no Nexgo
+  class), or our code uses another vendor's SDK;
 - our code refers to any Nexgo SDK member outside the allow-list (engine,
   device info, printer, camera scanner);
 - our code refers to anything that reads cards, PINs, EMV or keys, or that
   controls the system (install, reboot, clock, buttons, settings);
 - our code runs processes or uses reflection, or logs anything;
-- the Nexgo adapter package opens a network connection;
+- our code refers to any Morefun YSDK member outside its allow-list (see
+  below);
+- a vendor adapter package opens a network connection;
 - a library touches the SDK;
 - any permission other than INTERNET and CAMERA (and AndroidX's own) appears.
 
@@ -82,6 +87,67 @@ Reports go to `app/build/apk-guard/<flavour>-<kind>.txt`.
 
 The device checks (printing, scanning, and the logcat check for the token)
 are in `docs/nexgo-n86/mino1-test-plan.md`.
+
+## Paystack's Morefun debug terminal (MORE-1)
+
+For Paystack's test call: on their debug terminal, which runs the Morefun
+YSDK, the `morefun` build prints the ticket on the terminal's printer.
+
+- **Finding the printer.** The app looks for the YSDK print service by its
+  action, `com.morefun.ysdk.service` (`PackageManager.resolveService`, with a
+  `<queries>` entry), never by a package name or model. It binds to the
+  service, logs in in **PAD mode (workmode 0) only**, never payment mode,
+  and asks for the multiple-app printer.
+- **Falling back.** If the service doesn't resolve, the bind fails, or login
+  returns anything but 0 or 2, the app behaves as `standard`: the Android
+  print dialog.
+- **Printing.** The ticket is printed as one image (`printImage`, from
+  `PaperArt.render`) at 384 dots. The YSDK reports no paper width; the one
+  place to change it is `MorefunTicketPrinter.paperWidthDots()`.
+  - "Sent" only when the print listener's result is 0. Every failure code
+    (no paper -1005, busy -1004, …) shows "Printing failed. Tap Print to try
+    again."
+  - Logout happens when the ticket screen closes.
+  - Every YSDK call runs off the main thread, in order.
+- **Scanning** is CameraX only: no YSDK scanner.
+- **Debug builds only:** after a print, the ticket screen shows one line with
+  the login, `printImage` and listener codes, for the call. It shows numbers
+  only, never a token.
+
+**The YSDK jar is never in the repo.**
+- Put its path (kept outside the repo) in your own `android/local.properties`:
+  ```
+  morefun.jar=C\:\\Dev\\private-sdk\\morefun\\mfysdk.jar
+  ```
+- **Without it**, the `morefun` flavour doesn't exist; CI builds `standard`
+  only.
+- **With it**, for the test server:
+  ```bash
+  gradle -p android :app:testMorefunDebugUnitTest :app:morefunDebugApk -Pqrpark.apiBaseUrl=https://<test host>
+  ```
+- The build refuses a `morefun.jar` inside the repo.
+- **A morefun APK embeds the YSDK. Keep it private:** share it only with
+  Paystack for the test call, and never publish it.
+
+**The YSDK allow-list** (in the APK guard). Our code may use:
+- `DeviceServiceEngine` `login`, `logout`, `getDevInfo` and
+  `getMultipleAppPrinter`, plus `DeviceServiceEngine$Stub.asInterface` (the
+  binding);
+- `MultipleAppPrinter.printImage`;
+- `OnPrintListener`, and `OnPrintListener$Stub` (the base class of our
+  listener);
+- `PrinterConfig`.
+
+Everything else in `com.morefun.yapi` fails the build, by name where it
+matters:
+- card readers, PIN pad, PED, DUKPT, HSM, TPM and EMV;
+- modem, network and Wi-Fi probe;
+- serial port;
+- install and uninstall, the clock, and other system calls;
+- log recorder;
+- the scanner, and `printStr` (which would send the token as text).
+
+The device checklist for the call is `docs/morefun/more1-test-plan.md`.
 
 ## Build properties
 

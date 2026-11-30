@@ -19,6 +19,10 @@ object FlavourDevices : DeviceExtras {
     override fun printer(activity: Activity): TicketPrinter? =
         if (NexgoDevice.printerReady && NexgoDevice.engine() != null) NexgoTicketPrinter(activity) else null
 
+    override fun printScreenClosed() = Unit
+
+    override fun printDebugLine(): String? = null
+
     override fun scanIntent(context: Context): Intent? =
         if (NexgoDevice.scannerReady && NexgoDevice.engine() != null) Intent(context, NexgoScanActivity::class.java) else null
 }

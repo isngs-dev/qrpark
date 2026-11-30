@@ -24,9 +24,11 @@ import java.io.File
  *                       checkReleaseConfig first, so it cannot be built with
  *                       an http address or without signing
  *   nexgoDebugApk,      MINO-1: the same for the nexgo flavour, named
- *   nexgoReleaseApk     qrpark-<version>-nexgo-<kind>.apk; they exist only when
+ *   nexgoReleaseApk     qrpark-<version>-nexgo-<kind>.apk; they work only when
  *                       the Nexgo SDK is set (nexgo.aar). debugApk and
  *                       releaseApk build the standard flavour, as before.
+ *   morefunDebugApk,    MORE-1: the same for the morefun flavour
+ *   morefunReleaseApk   (morefun.jar), qrpark-<version>-morefun-<kind>.apk.
  *
  * Every APK task waits for the APK guard of its variant (qrpark.apkguard), so
  * no published APK skipped it.
@@ -78,7 +80,7 @@ class QrparkReleasePlugin : Plugin<Project> {
             task.dependsOn(project.tasks.matching { it.name == "guard${variantName(kind, flavor)}Apk" })
             task.doLast {
                 if (project.tasks.findByName(assembleTask(kind, flavor)) == null) {
-                    throw GradleException("The $flavor build does not exist here: set nexgo.aar in local.properties (android/BUILDING.md).")
+                    throw GradleException("The $flavor build does not exist here: set its SDK path (nexgo.aar or morefun.jar) in local.properties (android/BUILDING.md).")
                 }
                 val built = project.layout.buildDirectory.file(builtApkPath(kind, flavor)).get().asFile
                 if (!built.isFile) throw GradleException("No $flavor $kind APK at $built")

@@ -40,3 +40,5 @@ Thumbs.db
 .evidence/
 # Vendor SDKs (Nexgo .aar): never in the repo, referenced by path only
 *.aar
+# Vendor SDK jars (Morefun YSDK): never in the repo, referenced by path only
+*.jar

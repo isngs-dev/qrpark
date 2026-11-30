@@ -16,7 +16,8 @@ import java.util.zip.ZipFile
 
 /** The result of scanning one APK. */
 class GuardReport(
-    val vendorBuild: Boolean,
+    /** "standard", "nexgo" or "morefun". */
+    val flavor: String,
     val ownClasses: Int,
     val libraryClasses: Int,
     val vendorClasses: Int,
@@ -25,9 +26,10 @@ class GuardReport(
     val violations: List<String>,
 ) {
     val passed get() = violations.isEmpty()
+    private val vendorBuild get() = flavor != "standard"
 
     fun text(apk: File) = buildString {
-        appendLine("APK guard: ${apk.name} (${if (vendorBuild) "nexgo build" else "standard build"})")
+        appendLine("APK guard: ${apk.name} ($flavor build)")
         appendLine("  our classes scanned:      $ownClasses")
         appendLine("  library classes scanned:  $libraryClasses")
         appendLine("  vendor SDK classes:       $vendorClasses")
@@ -39,7 +41,7 @@ class GuardReport(
         if (passed) {
             appendLine(
                 "RESULT: PASS - " + if (vendorBuild) {
-                    "SDK used only through the printer/scanner allow-list; no card, PIN, EMV, key, system, exec, log or adapter-network reference"
+                    "only $flavor's SDK, only through its allow-list; no other vendor's class; no card, PIN, EMV, key, system, exec, log or adapter-network reference"
                 } else {
                     "no vendor class; no card, PIN, EMV, key, system, exec or log reference"
                 },
@@ -53,7 +55,9 @@ class GuardReport(
 
 object ApkGuard {
 
-    fun scan(apk: File, ownPackage: String, applicationId: String, permissions: List<String>, vendorBuild: Boolean): GuardReport {
+    fun scan(apk: File, ownPackage: String, applicationId: String, permissions: List<String>, flavor: String): GuardReport {
+        val ownVendor = GuardRules.VENDORS.firstOrNull { it.flavor == flavor }
+        val reportedVendors = mutableSetOf<String>()
         var own = 0
         var library = 0
         var vendor = 0
@@ -68,14 +72,16 @@ object ApkGuard {
                     when {
                         c.name.startsWith(ownPackage) -> {
                             own++
-                            violations += GuardRules.checkOwn(c).map { it.toString() }
+                            violations += GuardRules.checkOwn(c, flavor).map { it.toString() }
                             c.refs.filter { it.kind != RefKind.STRING && GuardRules.isVendor(it.owner) }
                                 .forEach { used += it.owner + if (it.member.isEmpty()) "" else "." + it.member }
                             if (c.refs.any { it.owner == "android/print/PrintManager" }) sawPrintManager = true
                         }
                         GuardRules.isVendor(c.name) -> {
                             vendor++
-                            if (!vendorBuild && vendor == 1) violations += "STANDARD APK HOLDS A VENDOR CLASS: ${c.name}"
+                            // One line per offending vendor (the first class found), not one per class.
+                            val bad = GuardRules.vendorClassViolation(c.name, flavor)
+                            if (bad != null && reportedVendors.add(GuardRules.vendorOf(c.name)!!.flavor)) violations += bad
                         }
                         else -> {
                             library++
@@ -88,11 +94,11 @@ object ApkGuard {
         // The scan must be able to see what it is looking for, or a pass means nothing.
         if (own == 0) violations += "BLIND: none of our classes found under $ownPackage"
         if (!sawPrintManager) violations += "BLIND: the scan did not see our known call to android/print/PrintManager"
-        if (vendorBuild && "com/nexgo/oaf/apiv3/APIProxy.getDeviceEngine" !in used) {
-            violations += "BLIND: the nexgo build's scan did not see our known call APIProxy.getDeviceEngine"
+        if (ownVendor != null && ownVendor.knownCall !in used) {
+            violations += "BLIND: the $flavor build's scan did not see our known call ${ownVendor.knownCall}"
         }
         violations += GuardRules.permissionViolations(permissions, applicationId)
-        return GuardReport(vendorBuild, own, library, vendor, used.toList(), permissions, violations)
+        return GuardReport(flavor, own, library, vendor, used.toList(), permissions, violations)
     }
 
     /** The APK's declared permissions, by aapt2. Fails closed if aapt2 cannot run. */
@@ -113,7 +119,7 @@ abstract class ApkGuardTask : DefaultTask() {
     @get:Input abstract val aapt2: Property<String>
     @get:Input abstract val ownPackage: Property<String>
     @get:Input abstract val applicationId: Property<String>
-    @get:Input abstract val vendorBuild: Property<Boolean>
+    @get:Input abstract val flavor: Property<String>
     @get:OutputFile abstract val report: RegularFileProperty
 
     @TaskAction
@@ -121,7 +127,7 @@ abstract class ApkGuardTask : DefaultTask() {
         val apkFile = apk.get().asFile
         val result = ApkGuard.scan(
             apkFile, ownPackage.get(), applicationId.get(),
-            ApkGuard.permissions(File(aapt2.get()), apkFile), vendorBuild.get(),
+            ApkGuard.permissions(File(aapt2.get()), apkFile), flavor.get(),
         )
         val text = result.text(apkFile)
         report.get().asFile.apply { parentFile.mkdirs() }.writeText(text)
@@ -138,6 +144,7 @@ abstract class ApkGuardExtension {
     abstract val ownPackage: Property<String>
     abstract val aapt2: Property<String>
     abstract val nexgoEnabled: Property<Boolean>
+    abstract val morefunEnabled: Property<Boolean>
 }
 
 /**
@@ -148,8 +155,11 @@ class ApkGuardPlugin : Plugin<Project> {
     override fun apply(project: Project) {
         val ext = project.extensions.create("qrparkApkGuard", ApkGuardExtension::class.java)
         ext.nexgoEnabled.convention(false)
+        ext.morefunEnabled.convention(false)
         project.afterEvaluate {
-            val flavors = listOf("standard") + if (ext.nexgoEnabled.get()) listOf("nexgo") else emptyList()
+            val flavors = listOf("standard") +
+                (if (ext.nexgoEnabled.get()) listOf("nexgo") else emptyList()) +
+                (if (ext.morefunEnabled.get()) listOf("morefun") else emptyList())
             for (flavor in flavors) for (kind in listOf("debug", "release")) {
                 val variant = flavor.replaceFirstChar { it.uppercase() } + kind.replaceFirstChar { it.uppercase() }
                 val guard = project.tasks.register("guard${variant}Apk", ApkGuardTask::class.java) { t ->
@@ -160,7 +170,7 @@ class ApkGuardPlugin : Plugin<Project> {
                     t.aapt2.set(ext.aapt2)
                     t.ownPackage.set(ext.ownPackage)
                     t.applicationId.set(ext.applicationId)
-                    t.vendorBuild.set(flavor != "standard")
+                    t.flavor.set(flavor)
                     t.outputs.upToDateWhen { false }
                     t.dependsOn("assemble$variant")
                 }

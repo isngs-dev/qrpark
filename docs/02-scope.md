@@ -25,6 +25,11 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
   Only the SDK's printer and scanner parts; no card reading (card payment
   stays the Paystack checkout); the SDK is never committed; the standard APK
   holds no vendor classes (CLAUDE.md, Devices).
+- **Paystack's Morefun debug terminal** (job MORE-1, 2026-11-30): for
+  Paystack's test call, the ticket prints on the terminal's YSDK printer
+  (PAD mode only); scanning is CameraX; card payment stays the Paystack
+  checkout. Chosen at run time by capability; the YSDK is never committed;
+  only the Morefun build contains Morefun classes (CLAUDE.md, Devices).
 
 **Backend**
 - Auth and roles (ADMIN, ENTRY_OPERATOR, PAYMENT_OPERATOR, EXIT_OPERATOR);
@@ -50,8 +55,8 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
 
 ## Phase 2 (after launch)
 
-- Paystack Terminal (M960) card adapter, terminal printing and scanning —
-  after Paystack answers and approves.
+- Paystack Terminal (M960) card adapter and terminal scanning — after
+  Paystack answers and approves (terminal printing is MORE-1).
 - Excel and PDF report exports — TO CONFIRM with management (CSV in release 1).
 - Finer role permissions.
 - Production hosting move if required (the scope document suggests AWS).
@@ -64,6 +69,8 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
   (beyond Android printing and the Nexgo printer on Nexgo devices)
 - Card reading on Nexgo devices (card payment stays the Paystack checkout;
   in-person card payment is the M960's, Phase 2)
+- Card reading, payment mode (workmode 1) and the YSDK scanner on the Morefun
+  terminal (card payment stays the Paystack checkout)
 - Barrier integration
 - Occupancy / slot management
 - Customer mobile app, customer accounts, SMS/email

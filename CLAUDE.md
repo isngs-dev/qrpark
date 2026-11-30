@@ -204,8 +204,9 @@ it.
     Paystack checkout (now) or Paystack Terminal (later). Card is confirmed only
     by the backend.
   - Printer: Android printing (now, PDF preview on the emulator); the Nexgo
-    printer on Nexgo devices (see below). Terminal printing later. No other
-    printer or ticket dispenser is integrated.
+    printer on Nexgo devices; the Morefun YSDK printer on Paystack's Morefun
+    debug terminal (see below). No other printer or ticket dispenser is
+    integrated.
   - Scanner: camera (CameraX + zxing), keyboard-wedge scanners, and the Nexgo
     scanner on Nexgo devices (CameraX stays the fallback there). A scan only
     fills the field; it never acts by itself. Staff tap to act.
@@ -223,10 +224,34 @@ it.
   - The Nexgo SDK is **never committed**: it is referenced by a path in
     `local.properties` (git-ignored). A build without it must succeed; CI
     builds without it.
-  - The standard (non-Nexgo) APK contains **no vendor classes**. An APK guard
-    fails the build if our code references any forbidden SDK class, or if the
-    standard APK contains any vendor class.
+  - The standard APK contains **no vendor classes**, and each vendor build only
+    its own vendor's. An APK guard fails the build if our code references any
+    forbidden SDK class, or if an APK contains another vendor's classes.
   - An APK built with the SDK embeds it: kept private, never published.
+- **Paystack's Morefun debug terminal (decided 2026-11-30, job MORE-1).**
+  Paystack will test the app with us on a debug terminal running the Morefun
+  YSDK. On such a terminal the app prints the ticket on the YSDK printer,
+  behind the existing printer seam, chosen at run time by capability (the
+  service action `com.morefun.ysdk.service` resolves and login succeeds),
+  never by model or package name. Scanning there is CameraX only. Card
+  payment stays the Paystack checkout; card payment on the terminal itself
+  stays later (open question below). Limits:
+  - Only these YSDK parts: DeviceServiceEngine login (workmode 0, PAD mode,
+    only; never payment mode), logout, getDevInfo, getMultipleAppPrinter;
+    MultipleAppPrinter.printImage; OnPrintListener; PrinterConfig. Nothing
+    else in com.morefun.yapi: no card readers, PIN pad, PED, DUKPT, HSM, EMV,
+    modem, serial port, install/uninstall, network, Wi-Fi probe, log
+    recorder, and no YSDK scanner.
+  - The YSDK jar is **never committed**: referenced by a path in
+    `local.properties` (git-ignored); a build without it succeeds; CI builds
+    the standard flavour only.
+  - Only the Morefun build's APK may contain Morefun classes; the standard
+    and Nexgo APKs contain none (the APK guard fails the build otherwise).
+  - A debug-only line on that build's ticket screen shows the SDK's return
+    codes (login, printImage, print result) for the test call; never a
+    token. Not in release builds.
+  - An APK built with the YSDK embeds it: kept private, shared only with
+    Paystack for the test call, never published.
 - **Ticket branding:** the GSD logo on the left and the AIC logo on the right
   (copied from eparking); the brand line is the site's organisation name (else
   its display name) with the contact line beneath, both edited in the Admin
@@ -283,7 +308,9 @@ If a sprint needs one of these, stop and ask:
 - Paystack Terminal integration on the M960 (custom app via intent vs push
   payment request), debug-device commissioning, and app review timeline
 - Whether our app can print and scan on the M960, or only through Paystack's
-  receipt
+  receipt. Partly answered 2026-11-30: Paystack sent the Morefun YSDK;
+  printing is to be proven on their debug terminal (MORE-1); scanning there
+  uses CameraX.
 - Production hosting (the scope document suggests AWS; test runs on DigitalOcean, a single droplet)
 - Garki's real categories and prices (seed TEST VALUES until then)
 - The organisation name and contact text printed on the ticket

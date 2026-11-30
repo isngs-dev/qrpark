@@ -34,6 +34,7 @@ class PrintReachTest {
         "DeviceRules.kt", // TicketPrintAction
         "FlavourDevices.kt", // standard: none; nexgo: the Nexgo printer
         "NexgoTicketPrinter.kt", // the Nexgo printer itself
+        "MorefunTicketPrinter.kt", // MORE-1: the YSDK printer itself
     )
 
     @Test fun `printing appears only in the ticket screen and the printer seam`() {
@@ -76,9 +77,22 @@ class PrintReachTest {
 
     @Test fun `the print path never calls the backend, so it creates no ticket and no payment`() {
         val backend = Regex("""BackendClient|/tickets|/payments|HttpURLConnection|openConnection""")
-        val path = sources.filterKeys { it.substringAfterLast('/') in printFiles + setOf("DeviceExtras.kt", "NexgoDevice.kt") }
+        val path = sources.filterKeys { it.substringAfterLast('/') in printFiles + setOf("DeviceExtras.kt", "NexgoDevice.kt", "MorefunDevice.kt") }
         assertTrue(path.size >= 5)
         assertEquals(emptySet<String>(), path.filter { (_, src) -> backend.containsMatchIn(src) }.keys)
+    }
+
+    @Test fun `MORE-1 - the YSDK printer prints the paper as one image, never text, and never scans`() {
+        val printer = sources.filter { (path, _) -> path.endsWith("/MorefunTicketPrinter.kt") }.values
+        val flavour = sources.filter { (path, _) -> path.contains("src/morefun/") }
+        assertEquals("the morefun sources are in the repo even without the jar", 1, printer.size)
+        printer.forEach { src ->
+            assertTrue(src.contains("PaperArt.render(activity, paper,"))
+            assertTrue(src.contains(".printImage(image, listener,"))
+        }
+        val forbidden = Regex("""printStr|generateQrBitmap|InnerScanner|getInnerScanner|initScanner|startScan""")
+        assertEquals(emptySet<String>(), flavour.filter { (_, src) -> forbidden.containsMatchIn(src) }.keys)
+        assertTrue("CameraX only", flavour.values.any { it.contains("override fun scanIntent(context: Context): Intent? = null") })
     }
 
     @Test fun `the QR on every printed ticket is the paper's token, drawn by us`() {
@@ -94,6 +108,6 @@ class PrintReachTest {
 }
 
 /** Every app source of every build flavour: src/main, src/standard and src/nexgo. */
-fun appSources(): List<File> = listOf("src/main/java", "src/standard/java", "src/nexgo/java")
+fun appSources(): List<File> = listOf("src/main/java", "src/standard/java", "src/nexgo/java", "src/morefun/java")
     .map(::File).filter { it.isDirectory }
     .flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "java") }.toList() }

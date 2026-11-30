@@ -14,5 +14,9 @@ object FlavourDevices : DeviceExtras {
 
     override fun printer(activity: Activity): TicketPrinter? = null
 
+    override fun printScreenClosed() = Unit
+
+    override fun printDebugLine(): String? = null
+
     override fun scanIntent(context: Context): Intent? = null
 }
