@@ -60,8 +60,14 @@ it.
   "all tests pass".
 - **Never run `git commit` or `git push`.** Stage only and stop. The user does
   all commits. Suggested commit messages carry **no Co-Authored-By line**.
-- **Housekeeping:** when you build a new APK, delete the previous APK of the
-  same kind and its `.sha256` in the same step. Stop every process you start.
+- **APKs are never deleted.** Every APK build writes the APK and its
+  `.sha256` to the private APK folder outside the repo (`qrpark.apkDir`,
+  default `C:\Dev\private-apks`) and never deletes, moves or overwrites a
+  file there. If a file of the same name is already there: identical, nothing
+  is written; different, the build stops and names it. Nothing else may
+  delete, move or overwrite an APK, a `.sha256` or any other file the user
+  may need without asking first and naming the files. Stop every process you
+  start.
 
 ---
 

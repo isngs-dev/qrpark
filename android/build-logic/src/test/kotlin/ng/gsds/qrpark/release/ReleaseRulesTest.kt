@@ -7,7 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 // Copied from eparking 359c0c1 android/build-logic/.../ReleaseRulesTest.kt and
-// adapted: names, no flavours, the debug APK name and the previous-APK rule.
+// adapted: names, the debug APK name; the previous-APK rule was replaced by
+// option C (2026-11-30, APKs are never deleted).
 class ReleaseRulesTest {
 
     // ------------------------------------------------ the HTTPS guard
@@ -114,33 +115,86 @@ class ReleaseRulesTest {
         )
     }
 
+    // ------------------------------------------------ option C (2026-11-30): APKs are never deleted
+    //
+    // These replace three tests of the old previous-APK rule (deleted with it):
+    //  - "a new debug APK deletes the previous debug APK and its sha256, nothing else"
+    //      was: previousApks(folder, "debug", keep) == [the b6 debug APK and its .sha256]
+    //  - "the release APK is named like the debug one, and a new one deletes only the previous release APK"
+    //      was: the name, and previousApks(folder, "release", keep) == [the b8 release APK and its .sha256]
+    //  - "a standard APK never deletes a nexgo APK, and a nexgo APK never deletes a standard one"
+    //      was: previousApks per flavour picked only that flavour's previous APK
+    // The new rule deletes nothing at all, so the tests now pin: never overwrite,
+    // a name per kind and flavour, a time stamp for uncommitted builds, and the
+    // folder outside the repo.
+
     @Test
-    fun `a new debug APK deletes the previous debug APK and its sha256, nothing else`() {
-        val keep = "qrpark-0.4.0-b7-abc1234-debug.apk"
-        val folder = listOf(
-            "qrpark-0.4.0-b6-0000000-debug.apk", "qrpark-0.4.0-b6-0000000-debug.apk.sha256",
-            keep, "$keep.sha256",
-            "qrpark-0.4.0-b6-0000000-release.apk", "qrpark-0.4.0-b6-0000000-release.apk.sha256",
-            "notes.txt", "other-debug.apk",
-        )
+    fun `an APK is written beside the earlier ones - nothing is ever deleted, moved or overwritten`() {
+        val apk = byteArrayOf(1, 2, 3)
+        assertEquals("no file of that name: write it", WriteDecision.WRITE, writeDecision(null, apk))
+        assertEquals("the same bytes are already there: write nothing", WriteDecision.ALREADY_THERE, writeDecision(byteArrayOf(1, 2, 3), apk))
+        assertEquals("a different file has that name: refuse, never overwrite", WriteDecision.REFUSE, writeDecision(byteArrayOf(9), apk))
+        assertEquals("an empty file is still a different file", WriteDecision.REFUSE, writeDecision(ByteArray(0), apk))
+    }
+
+    @Test
+    fun `the release APK is named like the debug one`() {
+        assertEquals("qrpark-0.4.0-b9-abc1234-release.apk", apkFileName(versionNameFor("0.4.0", 9, "abc1234", false), "release"))
         assertEquals(
-            listOf("qrpark-0.4.0-b6-0000000-debug.apk", "qrpark-0.4.0-b6-0000000-debug.apk.sha256"),
-            previousApks(folder, "debug", keep),
+            "qrpark-0.4.0-b9-abc1234-release.apk",
+            publishedApkName(versionNameFor("0.4.0", 9, "abc1234", false), "release", nowUtc = java.time.Instant.parse("2026-11-30T17:36:59Z")),
         )
     }
 
     @Test
-    fun `the release APK is named like the debug one, and a new one deletes only the previous release APK`() {
-        assertEquals("qrpark-0.4.0-b9-abc1234-release.apk", apkFileName(versionNameFor("0.4.0", 9, "abc1234", false), "release"))
-        val keep = "qrpark-0.4.0-b9-abc1234-release.apk"
-        val folder = listOf(
-            "qrpark-0.4.0-b8-0000000-release.apk", "qrpark-0.4.0-b8-0000000-release.apk.sha256",
-            "qrpark-0.4.0-b8-0000000-debug.apk", "qrpark-0.4.0-b8-0000000-debug.apk.sha256", keep, "$keep.sha256",
-        )
+    fun `every kind and flavour has its own name, so no build can ever stand in for another`() {
+        val v = versionNameFor("0.4.0", 9, "abc1234", false)
+        val now = java.time.Instant.parse("2026-11-30T17:36:00Z")
+        val names = listOf("standard", "nexgo", "morefun").flatMap { f -> listOf("debug", "release").map { k -> publishedApkName(v, k, f, now) } }
+        assertEquals(6, names.toSet().size)
         assertEquals(
-            listOf("qrpark-0.4.0-b8-0000000-release.apk", "qrpark-0.4.0-b8-0000000-release.apk.sha256"),
-            previousApks(folder, "release", keep),
+            listOf(
+                "qrpark-0.4.0-b9-abc1234-debug.apk", "qrpark-0.4.0-b9-abc1234-release.apk",
+                "qrpark-0.4.0-b9-abc1234-nexgo-debug.apk", "qrpark-0.4.0-b9-abc1234-nexgo-release.apk",
+                "qrpark-0.4.0-b9-abc1234-morefun-debug.apk", "qrpark-0.4.0-b9-abc1234-morefun-release.apk",
+            ),
+            names,
         )
+    }
+
+    @Test
+    fun `an uncommitted build carries the UTC minute it was built, a committed one the plain name`() {
+        val dirty = versionNameFor("0.4.0", 29, "8389b8b", true)
+        assertEquals("0.4.0-b30-8389b8b-dirty", dirty)
+        val at1836 = java.time.Instant.parse("2026-11-30T18:36:42Z")
+        assertEquals("qrpark-0.4.0-b30-8389b8b-dirty-20261130T1836-morefun-debug.apk", publishedApkName(dirty, "debug", "morefun", at1836))
+        assertEquals("qrpark-0.4.0-b30-8389b8b-dirty-20261130T1836-debug.apk", publishedApkName(dirty, "debug", nowUtc = at1836))
+        // UTC, whatever the machine's zone: 19:36 in Lagos is 18:36 UTC.
+        val lagos = java.time.ZonedDateTime.parse("2026-11-30T19:36:00+01:00[Africa/Lagos]").toInstant()
+        assertEquals("qrpark-0.4.0-b30-8389b8b-dirty-20261130T1836-debug.apk", publishedApkName(dirty, "debug", nowUtc = lagos))
+        // Two uncommitted builds a minute apart never share a name.
+        assertTrue(publishedApkName(dirty, "debug", nowUtc = at1836) != publishedApkName(dirty, "debug", nowUtc = at1836.plusSeconds(60)))
+        // A committed build keeps the plain name.
+        assertEquals("qrpark-0.4.0-b29-8389b8b-morefun-debug.apk", publishedApkName(versionNameFor("0.4.0", 29, "8389b8b", false), "debug", "morefun", at1836))
+    }
+
+    @Test
+    fun `the APK folder must lie outside the repo`() {
+        val repo = "C:\\Dev\\qrpark"
+        assertNull(apkDirProblem("C:\\Dev\\private-apks", repo))
+        assertNull("a sibling whose name starts like the repo is outside it", apkDirProblem("C:\\Dev\\qrpark-apks", repo))
+        assertNotNull(apkDirProblem("C:\\Dev\\qrpark\\android\\app\\build\\apk", repo))
+        assertNotNull("the repo itself", apkDirProblem("C:\\Dev\\qrpark", repo))
+        assertNotNull("slash style and letter case do not hide it", apkDirProblem("c:/dev/QRPARK/apks/", repo))
+        assertNotNull(apkDirProblem("/home/runner/work/qrpark/qrpark/apks", "/home/runner/work/qrpark/qrpark"))
+        assertNull(apkDirProblem("/home/runner/private-apks", "/home/runner/work/qrpark/qrpark"))
+    }
+
+    @Test
+    fun `without qrpark apkDir the APKs go to C Dev private-apks on Windows, and to the home folder elsewhere`() {
+        assertEquals("C:\\Dev\\private-apks", defaultApkDir("Windows 11", "C:\\Users\\someone"))
+        assertEquals("/home/runner/private-apks", defaultApkDir("Linux", "/home/runner"))
+        assertEquals("/home/runner/private-apks", defaultApkDir("Linux", "/home/runner/"))
     }
 
     @Test
@@ -165,33 +219,6 @@ class ReleaseRulesTest {
         assertEquals("qrpark-0.4.0-b9-abc1234-morefun-debug.apk", apkFileName(versionNameFor("0.4.0", 9, "abc1234", false), "debug", "morefun"))
         // The standard names are unchanged.
         assertEquals("qrpark-0.4.0-b9-abc1234-debug.apk", apkFileName(versionNameFor("0.4.0", 9, "abc1234", false), "debug"))
-    }
-
-    @Test
-    fun `a standard APK never deletes a nexgo APK, and a nexgo APK never deletes a standard one`() {
-        val folder = listOf(
-            "qrpark-0.4.0-b6-0000000-debug.apk", "qrpark-0.4.0-b6-0000000-debug.apk.sha256",
-            "qrpark-0.4.0-b6-0000000-nexgo-debug.apk", "qrpark-0.4.0-b6-0000000-nexgo-debug.apk.sha256",
-            "qrpark-0.4.0-b6-0000000-nexgo-release.apk",
-        )
-        assertEquals(
-            listOf("qrpark-0.4.0-b6-0000000-debug.apk", "qrpark-0.4.0-b6-0000000-debug.apk.sha256"),
-            previousApks(folder, "debug", keep = "qrpark-0.4.0-b7-abc1234-debug.apk"),
-        )
-        assertEquals(
-            listOf("qrpark-0.4.0-b6-0000000-nexgo-debug.apk", "qrpark-0.4.0-b6-0000000-nexgo-debug.apk.sha256"),
-            previousApks(folder, "debug", keep = "qrpark-0.4.0-b7-abc1234-nexgo-debug.apk", flavor = "nexgo"),
-        )
-        // MORE-1: a morefun APK takes only the previous morefun APK; a standard one never takes it.
-        val withMorefun = folder + listOf("qrpark-0.4.0-b6-0000000-morefun-debug.apk", "qrpark-0.4.0-b6-0000000-morefun-debug.apk.sha256")
-        assertEquals(
-            listOf("qrpark-0.4.0-b6-0000000-morefun-debug.apk", "qrpark-0.4.0-b6-0000000-morefun-debug.apk.sha256"),
-            previousApks(withMorefun, "debug", keep = "qrpark-0.4.0-b7-abc1234-morefun-debug.apk", flavor = "morefun"),
-        )
-        assertEquals(
-            listOf("qrpark-0.4.0-b6-0000000-debug.apk", "qrpark-0.4.0-b6-0000000-debug.apk.sha256"),
-            previousApks(withMorefun, "debug", keep = "qrpark-0.4.0-b7-abc1234-debug.apk"),
-        )
     }
 
     @Test

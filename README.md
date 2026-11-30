@@ -119,8 +119,9 @@ memory than a day's. If something fails part-way, the download is broken off rat
 delivered short.
 
 Android: see `android/BUILDING.md` (JDK 21, Gradle 8.9). The debug APK is
-`android/app/build/apk/qrpark-<version>-debug.apk`; it talks to the backend
-at `http://10.0.2.2:3000` from the emulator.
+`qrpark-<version>-debug.apk` in the private APK folder outside the repo
+(`qrpark.apkDir`, default `C:\Dev\private-apks`; never deleted); it talks to
+the backend at `http://10.0.2.2:3000` from the emulator.
 
 ## Secrets
 

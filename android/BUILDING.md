@@ -19,13 +19,13 @@ gradle -p android/build-logic test
 ```
 
 `debugApk` builds the debug APK of the **standard** build (every phone; see
-"Nexgo devices" below) and writes, under `android/app/build/apk/`:
+"Nexgo devices" below) and writes, to the private APK folder (see "Where APKs
+go" below):
 
 - `qrpark-<versionName>-debug.apk`
 - `qrpark-<versionName>-debug.apk.sha256` (check it with `sha256sum -c`)
 
-In the same step it deletes the previous debug APK and its `.sha256` from that
-folder. Nothing else there is touched.
+Nothing is ever deleted, moved or overwritten there.
 
 A debug build talks to `http://10.0.2.2:3000`, the host machine as seen from
 the Android emulator, and may use cleartext to that address only:
@@ -163,6 +163,33 @@ Pass the address on the command line (`-Pqrpark.apiBaseUrl=https://…`). The
 signing properties go in **your own** `~/.gradle/gradle.properties`, **never**
 in the repo (see "The signing key" below).
 
+## Where APKs go
+
+Every APK task (`debugApk`, `releaseApk`, `nexgoDebugApk`, `nexgoReleaseApk`,
+`morefunDebugApk`, `morefunReleaseApk`) writes the APK and its `.sha256` to
+one folder **outside the repo**, so `gradle clean` never touches them:
+
+- `qrpark.apkDir` in your own `android/local.properties` (or
+  `-Pqrpark.apkDir=...`), for example `qrpark.apkDir=C\:\\Dev\\private-apks`;
+- if unset: `C:\Dev\private-apks` on Windows, `~/private-apks` elsewhere (CI);
+- a folder inside the repo is refused; a missing folder is created.
+
+Rules:
+- **Never deleted, moved or overwritten.** Old builds stay until you remove
+  them yourself.
+- **Same name already there:** if it is byte-identical, nothing is written
+  ("already there"); if it differs, the build stops and names the file.
+- **Uncommitted builds** carry a time stamp, so they never collide:
+  `qrpark-<versionName>-<UTC yyyyMMddTHHmm>-<kind>.apk`, for example
+  `qrpark-0.4.0-b30-8389b8b-dirty-20261130T1836-morefun-debug.apk`.
+  Committed builds keep the plain name.
+- Nexgo and Morefun APKs embed their SDK: the folder is private. Never sync
+  it to a shared drive or attach its files anywhere, except a Morefun APK
+  shared with Paystack for the test call.
+
+Cost: about 15 MB (morefun), 25 MB (standard) and 28–37 MB (nexgo) per debug
+build, kept until you prune them by hand.
+
 ## Version numbers
 
 - `versionCode` = the number of commits on `HEAD` (`git rev-list --count
@@ -178,12 +205,12 @@ in the repo (see "The signing key" below).
 gradle -p android :app:releaseApk -Pqrpark.apiBaseUrl=https://<your backend>
 ```
 
-`releaseApk` builds the signed release and writes, under `android/app/build/apk/`:
+`releaseApk` builds the signed release and writes, to the private APK folder:
 
 - `qrpark-<versionName>-release.apk`
 - `qrpark-<versionName>-release.apk.sha256` (check it with `sha256sum -c`)
 
-In the same step it deletes the previous release APK and its `.sha256`.
+Nothing is ever deleted, moved or overwritten there.
 Build release APKs from a clean, committed checkout: a `-dirty` name means
 uncommitted changes went in.
 
@@ -247,7 +274,7 @@ already installed. Lose the key and every device has to uninstall the app
    `cd backend && npm run build && node --env-file=.env dist/main.js`.
 3. The emulator: `emulator -avd Medium_Phone` (use `-no-snapshot` if a
    restored snapshot leaves the system half-started).
-4. `adb install -r android/app/build/apk/qrpark-<versionName>-debug.apk`.
+4. `adb install -r <your APK folder>/qrpark-<versionName>-debug.apk`.
 
 Sign in with a test account from the seed (`entry-1` for Entry mode). Test
 passwords live only in your own `backend/.env`.

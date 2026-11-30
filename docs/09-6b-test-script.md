@@ -104,17 +104,22 @@ or debug:
 & "$env:USERPROFILE\.gradle\wrapper\dists\gradle-8.9-bin\90cnw93cvbtalezasaz0blq0a\gradle-8.9\bin\gradle.bat" -p android :app:debugApk "-Pqrpark.apiBaseUrl=https://qrpark-api.gsds.com.ng"
 ```
 
-The APK and its checksum land in `android\app\build\apk\`, named
-`qrpark-<version>-release.apk` (or `-debug.apk`) with a `.sha256` beside it;
-the build deletes the previous APK of the same kind. Check the checksum:
+The APK and its checksum land in the private APK folder outside the repo
+(`qrpark.apkDir`, default `C:\Dev\private-apks`; `android/BUILDING.md`, "Where
+APKs go"), named `qrpark-<version>-release.apk` (or `-debug.apk`) with a
+`.sha256` beside it. Nothing there is ever deleted, moved or overwritten.
+Check the checksum:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 (Get-ChildItem android\app\build\apk\*.apk).FullName
+Get-FileHash -Algorithm SHA256 C:\Dev\private-apks\qrpark-<version>-debug.apk
 ```
 
 ```powershell
-Get-Content (Get-ChildItem android\app\build\apk\*.apk.sha256).FullName
+Get-Content C:\Dev\private-apks\qrpark-<version>-debug.apk.sha256
 ```
+
+The folder keeps every build, so name the one you just built (the build
+prints its full path).
 
 The two hashes must be the same. Stop Gradle afterwards:
 
@@ -133,7 +138,7 @@ the phone, then:
 ```
 
 ```powershell
-& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r (Get-ChildItem C:\Dev\qrpark\android\app\build\apk\*.apk).FullName
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r C:\Dev\private-apks\qrpark-<version>-debug.apk
 ```
 
 Expect `Success`. **Or without a cable**: copy the `.apk` to the phone, open

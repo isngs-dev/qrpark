@@ -93,18 +93,67 @@ val VENDOR_FLAVORS = listOf("nexgo", "morefun")
  */
 fun apkTag(kind: String, flavor: String = STANDARD): String = if (flavor == STANDARD) kind else "$flavor-$kind"
 
+// ------------------------------------------------ where APKs go (option C, 2026-11-30)
+//
+// APKs are NEVER deleted, moved or overwritten (CLAUDE.md, "APKs are never
+// deleted"). Every APK task writes to one private folder outside the repo,
+// so `gradle clean` never touches them either (android/BUILDING.md, "Where
+// APKs go").
+
+/** The APK folder when `qrpark.apkDir` is not set: C:\Dev\private-apks on Windows, ~/private-apks elsewhere (CI). */
+fun defaultApkDir(osName: String, userHome: String): String =
+    if (osName.startsWith("Windows")) "C:\\Dev\\private-apks" else "${userHome.trimEnd('/', '\\')}/private-apks"
+
 /**
- * The earlier APKs of the same kind (and their .sha256 files) in the output
- * folder: deleted in the same step that writes a new one. Never another
- * kind's, never a file that is not ours.
+ * Null when [apkDir] may hold the APKs; else why not. A folder inside the
+ * repository ([repoRoot]) is refused: the APKs embed vendor SDKs and must
+ * never be committed. Both should be canonical paths; the check ignores the
+ * slash style and, as Windows does, letter case.
  */
-fun previousApks(fileNames: List<String>, kind: String, keep: String, flavor: String = STANDARD): List<String> =
-    fileNames.filter { name ->
-        val apk = name.removeSuffix(".sha256")
-        apk.startsWith("qrpark-") && apk.endsWith("-${apkTag(kind, flavor)}.apk") && apk != keep &&
-            // A standard "-debug.apk" never takes a vendor build's "-nexgo-debug.apk" with it.
-            (flavor != STANDARD || VENDOR_FLAVORS.none { apk.endsWith("-${apkTag(kind, it)}.apk") })
+fun apkDirProblem(apkDir: String, repoRoot: String): String? {
+    fun norm(p: String) = p.replace('\\', '/').trimEnd('/').lowercase()
+    val dir = norm(apkDir)
+    val repo = norm(repoRoot)
+    return if (dir == repo || dir.startsWith("$repo/")) {
+        "qrpark.apkDir ($apkDir) is inside the repository. APKs are kept outside it (android/BUILDING.md, \"Where APKs go\")."
+    } else {
+        null
     }
+}
+
+private val STAMP: java.time.format.DateTimeFormatter =
+    java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmm").withZone(java.time.ZoneOffset.UTC)
+
+/**
+ * The published file name. A committed build keeps the plain name
+ * ([apkFileName]); an uncommitted one (its version name ends in -dirty)
+ * carries the UTC minute it was built, so two uncommitted builds never share
+ * a name: qrpark-0.4.0-b30-8389b8b-dirty-20261130T1836-morefun-debug.apk.
+ */
+fun publishedApkName(versionName: String, kind: String, flavor: String = STANDARD, nowUtc: java.time.Instant): String =
+    if (versionName.endsWith("-dirty")) {
+        "qrpark-$versionName-${STAMP.format(nowUtc)}-${apkTag(kind, flavor)}.apk"
+    } else {
+        apkFileName(versionName, kind, flavor)
+    }
+
+enum class WriteDecision {
+    /** No file of that name: write it. */
+    WRITE,
+
+    /** A byte-identical file is already there: write nothing. */
+    ALREADY_THERE,
+
+    /** A different file has that name: refuse. Never overwrite. */
+    REFUSE,
+}
+
+/** What to do about a file of the target name: [existing] is its bytes, or null when there is none. */
+fun writeDecision(existing: ByteArray?, new: ByteArray): WriteDecision = when {
+    existing == null -> WriteDecision.WRITE
+    existing.contentEquals(new) -> WriteDecision.ALREADY_THERE
+    else -> WriteDecision.REFUSE
+}
 
 /** The task that builds an APK of [kind] ("debug" or "release") in [flavor]. */
 fun assembleTask(kind: String, flavor: String = STANDARD): String = "assemble" + variantName(kind, flavor)

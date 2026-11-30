@@ -16,10 +16,10 @@ import java.io.File
  *
  *   checkReleaseConfig  runs before every release build; fails with the full
  *                       list of what is wrong (address, git, signing)
- *   debugApk            assembleDebug, then the APK copied to
- *                       build/apk/qrpark-<version>-debug.apk with a .sha256,
- *                       deleting the previous debug APK and its .sha256 in
- *                       the same step
+ *   debugApk            assembleDebug, then the APK copied to the private
+ *                       APK folder outside the repo (qrpark.apkDir) as
+ *                       qrpark-<version>-debug.apk with a .sha256. Nothing
+ *                       there is ever deleted, moved or overwritten.
  *   releaseApk          the same for the signed release (Sprint 4c): it meets
  *                       checkReleaseConfig first, so it cannot be built with
  *                       an http address or without signing
@@ -66,10 +66,11 @@ class QrparkReleasePlugin : Plugin<Project> {
     }
 
     /**
-     * [taskName]: assemble<Kind>, then the APK copied to
-     * build/apk/qrpark-<version>-<kind>.apk with a .sha256, deleting the
-     * previous APK of the same kind and its .sha256 in the same step. The
-     * release one runs checkReleaseConfig first (through preReleaseBuild).
+     * [taskName]: assemble<Kind>, then the APK and its .sha256 written to the
+     * private APK folder outside the repo (qrpark.apkDir). Never deletes,
+     * moves or overwrites anything there: a byte-identical file of the same
+     * name is left as it is; a different one stops the task. The release one
+     * runs checkReleaseConfig first (through preReleaseBuild).
      */
     private fun registerApkTask(project: Project, ext: QrparkReleaseExtension, taskName: String, kind: String, flavor: String) {
         project.tasks.register(taskName) { task ->
@@ -84,16 +85,31 @@ class QrparkReleasePlugin : Plugin<Project> {
                 }
                 val built = project.layout.buildDirectory.file(builtApkPath(kind, flavor)).get().asFile
                 if (!built.isFile) throw GradleException("No $flavor $kind APK at $built")
-                val name = apkFileName(ext.versionName, kind, flavor)
-                val outDir = project.layout.buildDirectory.dir("apk").get().asFile.apply { mkdirs() }
-                for (old in previousApks(outDir.list()?.toList().orEmpty(), kind, keep = name, flavor = flavor)) {
-                    File(outDir, old).delete()
-                    println("Deleted:    ${File(outDir, old)}")
-                }
+                val name = publishedApkName(ext.versionName, kind, flavor, java.time.Instant.now())
+                val outDir = File(ext.apkDir).canonicalFile
+                apkDirProblem(outDir.path, project.rootDir.parentFile.canonicalPath)?.let { throw GradleException(it) }
+                outDir.mkdirs()
+                val apkBytes = built.readBytes()
+                val shaBytes = sha256Line(apkBytes, name).toByteArray()
                 val apk = File(outDir, name)
-                built.copyTo(apk, overwrite = true)
-                File(outDir, "$name.sha256").writeText(sha256Line(apk.readBytes(), name))
-                println("${kind.replaceFirstChar { it.uppercase() }} APK: $apk")
+                val sha = File(outDir, "$name.sha256")
+                val decisions = listOf(apk to apkBytes, sha to shaBytes).map { (file, bytes) ->
+                    Triple(file, bytes, writeDecision(file.takeIf { it.isFile }?.readBytes(), bytes))
+                }
+                decisions.firstOrNull { it.third == WriteDecision.REFUSE }?.let { (file, _, _) ->
+                    throw GradleException(
+                        "Not overwritten: $file already exists with different content. Nothing was deleted, " +
+                            "moved or replaced. Rename or move it yourself, or commit and build again.",
+                    )
+                }
+                for ((file, bytes, decision) in decisions) {
+                    if (decision == WriteDecision.WRITE) {
+                        // CREATE_NEW: fails rather than replace a file that appeared meanwhile.
+                        java.nio.file.Files.write(file.toPath(), bytes, java.nio.file.StandardOpenOption.CREATE_NEW)
+                    }
+                }
+                val apkNote = if (decisions[0].third == WriteDecision.ALREADY_THERE) "  (already there, identical: nothing written)" else ""
+                println("${kind.replaceFirstChar { it.uppercase() }} APK: $apk$apkNote")
                 println("Checksum:   ${apk.path}.sha256")
             }
         }
@@ -120,6 +136,24 @@ open class QrparkReleaseExtension(private val project: Project) {
 
     val versionName: String
         get() = versionNameFor(baseVersion, commitCount ?: 0, shortSha, dirty)
+
+    /**
+     * Where APK tasks write: -Pqrpark.apkDir, else qrpark.apkDir in
+     * android/local.properties, else defaultApkDir (C:\\Dev\\private-apks on
+     * Windows, ~/private-apks elsewhere).
+     */
+    val apkDir: String
+        get() = (project.findProperty("qrpark.apkDir") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: localProperty("qrpark.apkDir")
+            ?: defaultApkDir(System.getProperty("os.name"), System.getProperty("user.home"))
+
+    private fun localProperty(key: String): String? {
+        val file = project.rootProject.file("local.properties")
+        if (!file.isFile) return null
+        val props = java.util.Properties()
+        file.reader().use { props.load(it) }
+        return props.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+    }
 
     /** The four properties as set, by name. Values are only ever handed to AGP. */
     fun signingProperties(): Map<String, String?> =
