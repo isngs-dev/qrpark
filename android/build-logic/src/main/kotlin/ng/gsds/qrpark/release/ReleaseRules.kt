@@ -84,7 +84,7 @@ fun apkFileName(versionName: String, kind: String, flavor: String = STANDARD): S
 
 /** MINO-1: the app's build flavours. `standard` is every phone; the others add a vendor's adapters. */
 const val STANDARD = "standard"
-val VENDOR_FLAVORS = listOf("nexgo", "morefun")
+val VENDOR_FLAVORS = listOf("nexgo", "morefun", "moniepoint")
 
 /**
  * The variant's part of an APK name: the standard build keeps the names it

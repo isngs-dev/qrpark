@@ -197,4 +197,35 @@ class DeviceRulesTest {
         assertEquals("login - · printImage - · result -", terminalDebugLine(null, null, null))
         assertTrue(Regex("""login -?[0-9-]+ · printImage -?[0-9-]+ · result -?[0-9-]+""").matches(terminalDebugLine(0, -1005, -1005)))
     }
+
+    // ------------------------------------------------ MONI-1: a print broadcast with no result
+
+    @Test fun `a broadcast that reports nothing is never shown as printed, and Print stays available`() {
+        val text = printOutcomeText(TicketPrinter.Outcome.HANDED_OVER)
+        assertEquals("Sent to the printer. The terminal gives no confirmation: if no ticket came out, tap Print again.", text)
+        assertFalse("never 'printed'", text.contains("printed", ignoreCase = true))
+        assertTrue("tells the operator to look and tap Print again", text.contains("tap Print again"))
+        val printer = FakePrinter(answer = TicketPrinter.Outcome.HANDED_OVER)
+        val action = TicketPrintAction(printer, ticketPaper(sampleTicket(token = "B".repeat(43))))
+        val outcomes = mutableListOf<TicketPrinter.Outcome>()
+        assertTrue(action.press { outcomes += it })
+        assertFalse("not busy after the hand-over", action.busy)
+        assertTrue("Print (and so a reprint of the same paper) works again at once", action.press { outcomes += it })
+        assertEquals(listOf(TicketPrinter.Outcome.HANDED_OVER, TicketPrinter.Outcome.HANDED_OVER), outcomes)
+        assertEquals("the same QR both times", listOf("B".repeat(43), "B".repeat(43)), printer.printed.map { it.qrToken })
+    }
+
+    @Test fun `the print broadcast goes to the one package that answers, else to none`() {
+        assertEquals("pos.app", terminalReceiver(listOf("pos.app")))
+        assertEquals("two receivers of one package are one package", "pos.app", terminalReceiver(listOf("pos.app", "pos.app")))
+        assertNull("no receiver: not that terminal", terminalReceiver(emptyList()))
+        assertNull("two packages: ambiguous, never guessed", terminalReceiver(listOf("pos.app", "other.app")))
+    }
+
+    @Test fun `the broadcast debug line holds two numbers and nothing else`() {
+        assertEquals("receivers 1 · bytes 23412", broadcastDebugLine(1, 23412))
+        assertEquals("receivers 0 · bytes -", broadcastDebugLine(0, null))
+        assertEquals("receivers - · bytes -", broadcastDebugLine(null, null))
+        assertTrue(Regex("""receivers [0-9-]+ · bytes [0-9-]+""").matches(broadcastDebugLine(3, 199_999)))
+    }
 }

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  MONI-1, moniepoint build only (merged into src/main's manifest).
+
+  No Moniepoint SDK is in this build (option B), so no SDK manifest is merged:
+  no ACCESS_NETWORK_STATE and no usesCleartextTraffic flag. Cleartext stays off
+  through src/main's networkSecurityConfig; the APK guard checks both, in every
+  build.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- The Moniepoint POS app's own permission, declared as its PaaP SDK 1.0.13
+         declares it. Its protection level is unknown (known issue T27): the
+         print receiver may require it. The APK guard allows it in this build
+         only; every other build keeps INTERNET and CAMERA only. -->
+    <uses-permission android:name="com.teamapt.moniepointpos.SHARE_DATA" />
+
+    <!-- Not a permission: lets the app find the terminal's print receiver by
+         its action (Android 11+ package visibility). No package name. -->
+    <queries>
+        <intent>
+            <action android:name="com.teamapt.moniepointpos.ACTION_PRINT" />
+        </intent>
+    </queries>
+</manifest>

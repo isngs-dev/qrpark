@@ -18,6 +18,10 @@ package ng.gsds.qrpark.guard
  *  - Library classes (AndroidX, CameraX, zxing, Kotlin) never touch a vendor SDK.
  *  - Permissions: exactly the app's own set, in every build.
  *
+ * MONI-1 (option B): the moniepoint build holds NO Moniepoint SDK code at all
+ * (empty allow-list, and no Moniepoint class may sit in any APK); it sends the
+ * terminal's print broadcast itself. Its only vendor string is that action.
+ *
  * Adapted from C:\Dev\qrpark-n86-probe build-logic/.../GuardRules.kt (N86-1).
  */
 object GuardRules {
@@ -39,8 +43,16 @@ object GuardRules {
         val forbidden: List<Forbidden>,
         /** Our adapters for this vendor: stricter, no network either. */
         val adapterPackage: String,
-        /** A call our adapter is known to make: if the scan does not see it, the scan is blind. */
+        /**
+         * A call our adapter is known to make ("owner.member"): if the scan does
+         * not see it, the scan is blind. A vendor SDK call, or (MONI-1, no SDK)
+         * a plain Android call made from [adapterPackage].
+         */
         val knownCall: String,
+        /** Permissions this build alone may add to the app's own set (MONI-1). */
+        val extraPermissions: Set<String> = emptySet(),
+        /** False when even this vendor's own build may hold none of its classes (MONI-1, option B). */
+        val classesAllowedInApk: Boolean = true,
     )
 
     // ------------------------------------------------ Nexgo (MINO-1)
@@ -150,7 +162,41 @@ object GuardRules {
         knownCall = "$MF_ENGINE.login",
     )
 
-    val VENDORS = listOf(NEXGO, MOREFUN)
+    // ------------------------------------------------ Moniepoint P8 (MONI-1, option B)
+
+    private const val MP = "com/moniepoint/paap/"
+
+    /** The terminal's print action: the one Moniepoint string our code may hold, in the moniepoint build only. */
+    const val MONIEPOINT_PRINT_ACTION = "com.teamapt.moniepointpos.ACTION_PRINT"
+
+    /** The permission the moniepoint build alone declares (its protection level is unknown: T27). */
+    const val MONIEPOINT_SHARE_DATA = "com.teamapt.moniepointpos.SHARE_DATA"
+
+    val MONIEPOINT = Vendor(
+        flavor = "moniepoint",
+        prefixes = listOf("com/moniepoint/", "com/teamapt/"),
+        // Option B: no PaaP SDK member at all. Switching to the SDK (option A)
+        // would list its printing calls here.
+        allowed = emptyMap(),
+        allowedStrings = setOf(MONIEPOINT_PRINT_ACTION),
+        forbidden = listOf(
+            Forbidden("CARD", "${MP}cardpayment/"),
+            Forbidden("PAYMENT", "${MP}payment/"),
+            Forbidden("TRANSFER", "${MP}postransfers/"),
+            Forbidden("NFC", "${MP}nfc/"),
+            Forbidden("TERMINAL_DATA", "${MP}terminaldata/"),
+            Forbidden("NETWORK", "${MP}io/"),
+            // Everything else in the SDK, initialize included: it copies the
+            // terminal's data, agent PIN included, into the app's own storage.
+            Forbidden("SDK (MONI-1 option B: no Moniepoint SDK code)", "com/moniepoint/"),
+        ),
+        adapterPackage = "ng/gsds/qrpark/moniepoint/",
+        knownCall = "android/content/Context.sendBroadcast",
+        extraPermissions = setOf(MONIEPOINT_SHARE_DATA),
+        classesAllowedInApk = false,
+    )
+
+    val VENDORS = listOf(NEXGO, MOREFUN, MONIEPOINT)
 
     /** Kept for the MINO-1 tests: the Nexgo package prefixes and adapter package. */
     val VENDOR_PREFIXES get() = VENDORS.flatMap { it.prefixes }
@@ -241,17 +287,44 @@ object GuardRules {
         return when {
             flavor == "standard" -> "STANDARD APK HOLDS A VENDOR CLASS: $className"
             v.flavor != flavor -> "THE $flavor APK HOLDS ANOTHER VENDOR'S CLASS (${v.flavor}): $className"
+            !v.classesAllowedInApk -> "THE $flavor APK HOLDS AN SDK CLASS, AND MAY HOLD NONE: $className"
             else -> null
         }
     }
 
-    /** The app's permissions, in every build: the network, the camera, AndroidX's own receiver permission. */
-    fun permissionViolations(permissions: List<String>, applicationId: String): List<String> {
+    /**
+     * The app's permissions: in every build the network, the camera and
+     * AndroidX's own receiver permission; plus, in a vendor's build only, that
+     * vendor's [Vendor.extraPermissions] (MONI-1: SHARE_DATA, moniepoint only).
+     */
+    fun permissionViolations(permissions: List<String>, applicationId: String, flavor: String = "standard"): List<String> {
         val allowed = setOf(
             "android.permission.INTERNET",
             "android.permission.CAMERA",
             "$applicationId.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
-        )
-        return permissions.filter { it !in allowed }.map { "PERMISSION NOT ALLOWED: $it" }
+        ) + VENDORS.filter { it.flavor == flavor }.flatMap { it.extraPermissions }
+        return permissions.filter { it !in allowed }.map { "PERMISSION NOT ALLOWED IN THE $flavor BUILD: $it" }
+    }
+
+    /**
+     * MONI-1, every build: the built APK's <application> element, as printed
+     * by `aapt2 dump xmltree --file AndroidManifest.xml`, must name the app's
+     * network security config (cleartext off) and must not turn cleartext on.
+     * The attribute lines are the "A:" lines straight after "E: application",
+     * e.g. `A: http://schemas.android.com/apk/res/android:usesCleartextTraffic(0x010104ec)=false`.
+     */
+    fun manifestViolations(xmltree: String): List<String> {
+        val lines = xmltree.lines()
+        val start = lines.indexOfFirst { it.trim().startsWith("E: application") }
+        if (start < 0) return listOf("MANIFEST: no <application> element found (the check is blind)")
+        val attrs = lines.drop(start + 1).takeWhile { it.trim().startsWith("A: ") }.map { it.trim() }
+        fun attr(name: String) = attrs.firstOrNull { it.contains("/android:$name(") }
+        val out = mutableListOf<String>()
+        val cleartext = attr("usesCleartextTraffic")
+        if (cleartext != null && !cleartext.endsWith(")=false")) {
+            out += "MANIFEST: usesCleartextTraffic is not false: ${cleartext.substringAfter("android:")}"
+        }
+        if (attr("networkSecurityConfig") == null) out += "MANIFEST: no networkSecurityConfig on <application>"
+        return out
     }
 }

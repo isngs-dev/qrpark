@@ -150,3 +150,20 @@ fun terminalPrintOutcome(login: Int?, start: Int?, result: Int?): TicketPrinter.
  */
 fun terminalDebugLine(login: Int?, start: Int?, result: Int?): String =
     "login ${login ?: "-"} · printImage ${start ?: "-"} · result ${result ?: "-"}"
+
+// ------------------------------------------------ MONI-1: a terminal print broadcast
+
+/**
+ * The package to send a terminal's print broadcast to: the one package whose
+ * receivers answer the print action. None (not that terminal) or several
+ * (ambiguous) is null, and the app prints as the standard build does.
+ */
+fun terminalReceiver(packages: List<String>): String? = packages.distinct().singleOrNull()
+
+/**
+ * The debug-only line for Moniepoint's test call: how many packages answered
+ * the print action and the payload's size. Built from numbers only, so it
+ * cannot carry a token, a package name or the payload.
+ */
+fun broadcastDebugLine(receivers: Int?, payloadChars: Int?): String =
+    "receivers ${receivers ?: "-"} · bytes ${payloadChars ?: "-"}"

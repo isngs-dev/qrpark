@@ -39,7 +39,13 @@ import java.io.IOException
  * otherwise none, and the screen says so. Terminal printing is a later adapter.
  */
 interface TicketPrinter {
-    enum class Outcome { SENT, CANCELLED, FAILED, NO_PRINTER }
+    /**
+     * SENT: the printer (or Android printing) took the job and confirmed it.
+     * HANDED_OVER (MONI-1): handed to a print service that never reports a
+     * result, so nothing is known about the paper. Neither is ever shown as
+     * "printed".
+     */
+    enum class Outcome { SENT, HANDED_OVER, CANCELLED, FAILED, NO_PRINTER }
 
     fun print(paper: TicketPaper, onOutcome: (Outcome) -> Unit)
 }
@@ -69,6 +75,7 @@ object NoPrinter : TicketPrinter {
 
 fun printOutcomeText(outcome: TicketPrinter.Outcome): String = when (outcome) {
     TicketPrinter.Outcome.SENT -> "Sent to the printer."
+    TicketPrinter.Outcome.HANDED_OVER -> HANDED_OVER_TEXT
     TicketPrinter.Outcome.CANCELLED -> "Not printed. Tap Print to try again."
     TicketPrinter.Outcome.FAILED -> "Printing failed. Tap Print to try again."
     TicketPrinter.Outcome.NO_PRINTER -> "This device has no printer service."
@@ -322,3 +329,9 @@ object PaperArt {
         canvas.restore()
     }
 }
+
+/**
+ * MONI-1: the screen after a print service that reports nothing. Never
+ * "printed": the operator looks at the paper, and Print stays available.
+ */
+const val HANDED_OVER_TEXT = "Sent to the printer. The terminal gives no confirmation: if no ticket came out, tap Print again."

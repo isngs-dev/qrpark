@@ -95,6 +95,9 @@ android {
         create("nexgo") { dimension = "device" }
         // MORE-1: Paystack's Morefun debug terminal, the YSDK printer only.
         create("morefun") { dimension = "device" }
+        // MONI-1: Moniepoint's P8 debug terminal, its print broadcast only. No
+        // Moniepoint SDK (option B), so this flavour always exists.
+        create("moniepoint") { dimension = "device" }
     }
 
     buildFeatures {
@@ -149,6 +152,7 @@ tasks.withType<Test>().configureEach {
     inputs.dir("src/standard")
     inputs.dir("src/nexgo")
     inputs.dir("src/morefun")
+    inputs.dir("src/moniepoint")
 }
 
 // Without the SDK the nexgo variants do not exist, so a build without it

@@ -149,11 +149,41 @@ class SourceRulesTest {
         val intentToken = Regex("""(putExtra|putString|bundleOf|putSerializable|putParcelable)\s*\([^)]*(?i:token|ticket\b|IssuedTicket|data\b|text\b)""")
         val disk = Regex("""getSharedPreferences|openFileOutput|FileOutputStream|\.writeText\(|\.writeBytes\(""")
         val exceptionText = Regex("""\.(message|localizedMessage|stackTrace)\b|printStackTrace""")
+        // MONI-1 changed this test: MoniepointPrintBroadcast.kt is excused from
+        // intentToken only, because its job is the one putExtra of the print
+        // payload (the ticket image, built from PNG bytes), checked exactly in
+        // the next test. It is still checked for disk and exception text.
         val bad = flavourSources().filter { f ->
             val src = stripComments(f.readText())
-            intentToken.containsMatchIn(src) || disk.containsMatchIn(src) || exceptionText.containsMatchIn(src)
+            (intentToken.containsMatchIn(src) && f.name != "MoniepointPrintBroadcast.kt") || disk.containsMatchIn(src) || exceptionText.containsMatchIn(src)
         }.map { it.name }
         assertEquals(emptyList<String>(), bad)
+    }
+
+    @Test
+    fun `MONI-1 - the print broadcast's extras are exactly the image payload and the fixed identifier`() {
+        val src = stripComments(File("src/moniepoint/java/ng/gsds/qrpark/moniepoint/MoniepointPrintBroadcast.kt").readText())
+        val extras = Regex("""putExtra\(([^)]*)\)""").findAll(src).map { it.groupValues[1].trim() }.toList()
+        assertEquals(listOf("EXTRA_PRINT_DATA, json", "EXTRA_RECEIPT_IDENTIFIER, RECEIPT_IDENTIFIER"), extras)
+        assertTrue("json is the payload of the PNG bytes only", src.contains("deliver(payload(png)) { json ->"))
+        assertTrue("the payload builder takes bytes only", src.contains("fun payload(png: ByteArray): String"))
+        assertTrue("sent to the one package found by the action", src.contains(".setPackage(receiverPackage)"))
+        val device = stripComments(File("src/moniepoint/java/ng/gsds/qrpark/moniepoint/MoniepointDevice.kt").readText())
+        assertTrue("the receiver is found by its action, not a package", device.contains("queryBroadcastReceivers(intent"))
+        val flavour = flavourSources().filter { it.path.replace('\\', '/').contains("src/moniepoint/") }
+        assertTrue(flavour.size >= 4)
+        val noSdk = Regex("""com\.moniepoint|MoniepointPaapSdk|ReceiptItem|"com\.teamapt\.moniepointpos"|terminal-provider|registerReceiver|getSharedPreferences""")
+        assertEquals("no SDK, no hard-coded host package, no terminal data, no receiver, no storage", emptyList<String>(),
+            flavour.filter { noSdk.containsMatchIn(stripComments(it.readText())) }.map { it.name })
+    }
+
+    @Test
+    fun `MONI-1 - the broadcast debug line is for debug builds only, and built from numbers`() {
+        val flavour = stripComments(File("src/moniepoint/java/ng/gsds/qrpark/FlavourDevices.kt").readText())
+        assertTrue(flavour.contains("if (BuildConfig.DEBUG) broadcastDebugLine(MoniepointDevice.lastReceivers, MoniepointDevice.lastPayloadChars) else null"))
+        val device = stripComments(File("src/moniepoint/java/ng/gsds/qrpark/moniepoint/MoniepointDevice.kt").readText())
+        assertTrue(device.contains("@Volatile var lastReceivers: Int?"))
+        assertTrue(device.contains("@Volatile var lastPayloadChars: Int?"))
     }
 
     @Test
@@ -175,6 +205,7 @@ class SourceRulesTest {
         val vendorNames = mapOf(
             "nexgo" to Regex("""(?i)\bnexgo\b|com\.nexgo|com\.xgd|\bNexgo[A-Z]"""),
             "morefun" to Regex("""(?i)\bmorefun\b|com\.morefun|\bMorefun[A-Z]"""),
+            "moniepoint" to Regex("""(?i)\bmoniepoint\b|com\.moniepoint|com\.teamapt|\bMoniepoint[A-Z]"""),
         )
         val bad = flavourSources().flatMap { f ->
             val flavour = f.path.replace('\\', '/').substringAfter("src/").substringBefore('/')

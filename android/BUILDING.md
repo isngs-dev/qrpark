@@ -42,6 +42,7 @@ The app has two build flavours of the one app (same package, `ng.gsds.qrpark`):
 | `standard` | every phone, the emulator, CI | `debugApk`, `releaseApk` | `qrpark-<version>-debug.apk` (unchanged) |
 | `nexgo` | Nexgo devices (the Mino 1); on any other phone it behaves as `standard` | `nexgoDebugApk`, `nexgoReleaseApk` | `qrpark-<version>-nexgo-debug.apk` |
 | `morefun` | Paystack's Morefun debug terminal (MORE-1; see below); on any other device it behaves as `standard` | `morefunDebugApk`, `morefunReleaseApk` | `qrpark-<version>-morefun-debug.apk` |
+| `moniepoint` | Moniepoint's P8 debug terminal (MONI-1; see below); on any other device it behaves as `standard`. No SDK, so it always exists | `moniepointDebugApk`, `moniepointReleaseApk` | `qrpark-<version>-moniepoint-debug.apk` |
 
 The `nexgo` build prints the ticket on the Nexgo printer and scans with the
 Nexgo scanner (CameraX stays the fallback), once the device's Nexgo service
@@ -148,6 +149,56 @@ matters:
 - the scanner, and `printStr` (which would send the token as text).
 
 The device checklist for the call is `docs/morefun/more1-test-plan.md`.
+
+## Moniepoint's P8 debug terminal (MONI-1)
+
+For Moniepoint's test call: on their P8 debug terminal, the `moniepoint`
+build prints the ticket through the Moniepoint POS app's print broadcast.
+
+- **No Moniepoint SDK (option B).** The build holds no PaaP SDK code. The
+  SDK's `initialize()` copies the terminal's data, the agent PIN included,
+  from the POS app into the calling app's own storage, whatever its flags
+  say. So nothing is added to `local.properties`, nothing is downloaded, and
+  the flavour always exists. The APK guard fails the build if any
+  `com.moniepoint` class or reference appears, the moniepoint APK included.
+- **One class sends.** `MoniepointPrintBroadcast`
+  (`app/src/moniepoint/.../moniepoint/MoniepointPrintBroadcast.kt`) builds
+  the payload and sends the broadcast. Switching to the SDK later changes
+  that class only.
+- **Wire format: PaaP SDK 1.0.13 only** (known issue T32):
+  - action `com.teamapt.moniepointpos.ACTION_PRINT`;
+  - `PRINT_DATA` = `[{"type":"IMAGE","value":"<Base64 PNG>","items":[]}]`
+    (Gson's escaping: `=` as `=`);
+  - `RECEIPT_IDENTIFIER` = `Moniepoint PaaP sdk`.
+
+  A fixture test pins it (`app/src/testMoniepoint`).
+- **Finding the printer.** The receiver is found by its action
+  (`PackageManager.queryBroadcastReceivers`, with a `<queries>` entry), never
+  by a package name or model. Exactly one package must answer. None or
+  several means the app behaves as `standard`: the Android print dialog.
+- **Printing.**
+  - The ticket goes as one image: `PaperArt.render` at 384 dots, then PNG,
+    then Base64. The one place to change the width is
+    `MoniepointTicketPrinter.paperWidthDots()`.
+  - Over 200,000 bytes nothing is sent ("Printing failed").
+  - **The terminal reports no result.** So the screen says "Sent to the
+    printer. The terminal gives no confirmation: if no ticket came out, tap
+    Print again.", never "printed", and Print stays available.
+- **Scanning** is CameraX only.
+- **Permission.** The moniepoint build alone adds
+  `com.teamapt.moniepointpos.SHARE_DATA`, the POS app's own permission (its
+  protection level is unknown: T27). Every other build keeps INTERNET and
+  CAMERA only, and the guard checks it.
+- **Cleartext** stays off. The guard checks the built manifest of every
+  build: `networkSecurityConfig` present, `usesCleartextTraffic` never true.
+- **Debug builds only:** after a print, one line `receivers <n> · bytes <n>`,
+  numbers only.
+
+```bash
+gradle -p android :app:testMoniepointDebugUnitTest :app:moniepointDebugApk -Pqrpark.apiBaseUrl=https://<test host>
+```
+
+The device checklist for the call is `docs/moniepoint/moni1-test-plan.md`.
 
 ## Build properties
 

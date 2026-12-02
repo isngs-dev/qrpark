@@ -88,7 +88,7 @@ class GuardRulesTest {
         assertEquals(emptyList<String>(), GuardRules.permissionViolations(
             listOf("android.permission.INTERNET", "android.permission.CAMERA", "$id.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"), id))
         assertEquals(
-            listOf("PERMISSION NOT ALLOWED: android.permission.READ_LOGS"),
+            listOf("PERMISSION NOT ALLOWED IN THE standard BUILD: android.permission.READ_LOGS"),
             GuardRules.permissionViolations(listOf("android.permission.INTERNET", "android.permission.READ_LOGS"), id),
         )
     }
@@ -191,5 +191,93 @@ class GuardRulesTest {
     @Test fun `morefun - the adapter package may not log or open a connection`() {
         assertEquals("FORBIDDEN LOG", mfAdapter(m("android/util/Log", "d")).single().why)
         assertEquals("FORBIDDEN NETWORK", mfAdapter(m("java/net/URL", "openConnection")).single().why)
+    }
+
+    // ------------------------------------------------ MONI-1: Moniepoint P8, option B (no SDK code)
+
+    private val mp = "com/moniepoint/paap/"
+    private fun mpAdapter(vararg refs: Ref) =
+        GuardRules.checkOwn(DexClass("ng/gsds/qrpark/moniepoint/MoniepointPrintBroadcast", refs.toSet()), flavor = "moniepoint")
+
+    @Test fun `moniepoint - the adapter's own broadcast and the print action pass`() {
+        assertEquals(emptyList<GuardRules.Violation>(), mpAdapter(
+            m("android/content/Context", "sendBroadcast"),
+            m("android/content/pm/PackageManager", "queryBroadcastReceivers"),
+            Ref(RefKind.STRING, "com.teamapt.moniepointpos.ACTION_PRINT", ""),
+            Ref(RefKind.STRING, "PRINT_DATA", ""),
+        ))
+    }
+
+    @Test fun `moniepoint - every PaaP SDK reference is refused, the dangerous parts by name (option B)`() {
+        val cases = mapOf(
+            m("${mp}cardpayment/CardPaymentServiceImpl", "makeCardPayment") to "FORBIDDEN CARD",
+            m("${mp}payment/PaymentService", "makePayment") to "FORBIDDEN PAYMENT",
+            m("${mp}postransfers/TransferService", "listen") to "FORBIDDEN TRANSFER",
+            m("${mp}nfc/NfcReaderService", "readNfcData") to "FORBIDDEN NFC",
+            m("${mp}terminaldata/TerminalDataService", "getTerminalInfo") to "FORBIDDEN TERMINAL_DATA",
+            m("${mp}io/api/PaapApiService", "getCardPaymentTransactions") to "FORBIDDEN NETWORK",
+            m("${mp}MoniepointPaapSdk\$Companion", "initialize") to "FORBIDDEN SDK (MONI-1 option B: no Moniepoint SDK code)",
+            m("${mp}receiptprinting/PrinterService", "print") to "FORBIDDEN SDK (MONI-1 option B: no Moniepoint SDK code)",
+            Ref(RefKind.FIELD, "${mp}receiptprinting/models/ReceiptItemType", "IMAGE") to "FORBIDDEN SDK (MONI-1 option B: no Moniepoint SDK code)",
+        )
+        cases.forEach { (ref, why) -> assertEquals("$ref", why, mpAdapter(ref).single().why) }
+    }
+
+    @Test fun `moniepoint - no Moniepoint class may sit in any APK, its own included, and none of another vendor's`() {
+        val sdk = "com/moniepoint/paap/receiptprinting/models/ReceiptItem"
+        assertEquals("THE moniepoint APK HOLDS AN SDK CLASS, AND MAY HOLD NONE: $sdk", GuardRules.vendorClassViolation(sdk, "moniepoint"))
+        assertTrue(GuardRules.vendorClassViolation(sdk, "standard")!!.startsWith("STANDARD APK HOLDS A VENDOR CLASS"))
+        assertEquals("THE nexgo APK HOLDS ANOTHER VENDOR'S CLASS (moniepoint): $sdk", GuardRules.vendorClassViolation(sdk, "nexgo"))
+        assertEquals("THE morefun APK HOLDS ANOTHER VENDOR'S CLASS (moniepoint): $sdk", GuardRules.vendorClassViolation(sdk, "morefun"))
+        assertEquals("THE moniepoint APK HOLDS ANOTHER VENDOR'S CLASS (morefun): com/morefun/yapi/engine/DeviceServiceEngine",
+            GuardRules.vendorClassViolation("com/morefun/yapi/engine/DeviceServiceEngine", "moniepoint"))
+        assertEquals("ANOTHER VENDOR'S SDK (nexgo) IN THE moniepoint BUILD",
+            mpAdapter(m("com/nexgo/oaf/apiv3/APIProxy", "getDeviceEngine")).single().why)
+    }
+
+    @Test fun `moniepoint - the print action is allowed as a string only in its own build, the host package and provider never`() {
+        fun strings(flavor: String, s: String) =
+            GuardRules.checkOwn(DexClass("ng/gsds/qrpark/X", setOf(Ref(RefKind.STRING, s, ""))), flavor)
+        for (other in listOf("standard", "nexgo", "morefun")) {
+            assertEquals(other, "FORBIDDEN vendor name in a string", strings(other, "com.teamapt.moniepointpos.ACTION_PRINT").single().why)
+        }
+        assertEquals("a hard-coded host package", "FORBIDDEN vendor name in a string", strings("moniepoint", "com.teamapt.moniepointpos").single().why)
+        assertEquals("the terminal-data provider", "FORBIDDEN vendor name in a string",
+            strings("moniepoint", "content://com.teamapt.moniepointpos.terminal-provider/terminal_params").single().why)
+    }
+
+    @Test fun `moniepoint - SHARE_DATA is allowed in the moniepoint build only, every other build keeps INTERNET and CAMERA only`() {
+        val id = "ng.gsds.qrpark"
+        val base = listOf("android.permission.INTERNET", "android.permission.CAMERA", "$id.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION")
+        val share = "com.teamapt.moniepointpos.SHARE_DATA"
+        assertEquals(emptyList<String>(), GuardRules.permissionViolations(base + share, id, "moniepoint"))
+        for (other in listOf("standard", "nexgo", "morefun")) {
+            assertEquals(listOf("PERMISSION NOT ALLOWED IN THE $other BUILD: $share"), GuardRules.permissionViolations(base + share, id, other))
+            assertEquals(listOf("PERMISSION NOT ALLOWED IN THE $other BUILD: android.permission.ACCESS_NETWORK_STATE"),
+                GuardRules.permissionViolations(base + "android.permission.ACCESS_NETWORK_STATE", id, other))
+        }
+        assertEquals("the SDK's network-state permission is not wanted in option B either",
+            listOf("PERMISSION NOT ALLOWED IN THE moniepoint BUILD: android.permission.ACCESS_NETWORK_STATE"),
+            GuardRules.permissionViolations(base + share + "android.permission.ACCESS_NETWORK_STATE", id, "moniepoint"))
+    }
+
+    private fun application(vararg attrs: String) = (listOf(
+        "N: android=http://schemas.android.com/apk/res/android (line=2)",
+        "  E: manifest (line=2)",
+        "      E: application (line=29)",
+    ) + attrs.map { "        A: http://schemas.android.com/apk/res/android:$it" } + listOf(
+        "          E: activity (line=41)",
+        "            A: http://schemas.android.com/apk/res/android:usesCleartextTraffic(0x010104ec)=true",
+    )).joinToString("\n")
+
+    @Test fun `every build - the manifest must name the network security config and never turn cleartext on`() {
+        val nsc = "networkSecurityConfig(0x01010527)=@0x7f120001"
+        assertEquals(emptyList<String>(), GuardRules.manifestViolations(application("allowBackup(0x01010280)=false", nsc)))
+        assertEquals(emptyList<String>(), GuardRules.manifestViolations(application("usesCleartextTraffic(0x010104ec)=false", nsc)))
+        assertEquals(listOf("MANIFEST: usesCleartextTraffic is not false: usesCleartextTraffic(0x010104ec)=true"),
+            GuardRules.manifestViolations(application("usesCleartextTraffic(0x010104ec)=true", nsc)))
+        assertEquals(listOf("MANIFEST: no networkSecurityConfig on <application>"),
+            GuardRules.manifestViolations(application("allowBackup(0x01010280)=false")))
+        assertEquals(listOf("MANIFEST: no <application> element found (the check is blind)"), GuardRules.manifestViolations("E: manifest"))
     }
 }

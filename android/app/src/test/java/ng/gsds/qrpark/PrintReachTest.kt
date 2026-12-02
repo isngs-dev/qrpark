@@ -24,7 +24,7 @@ class PrintReachTest {
 
     /** Anything that prints, or makes a printer. */
     private val printing = Regex(
-        """\bchoosePrinter\s*\(|PrinterChosenAtPrint\s*\(|TicketPrintAction\s*\(|AndroidTicketPrinter\s*\(|NexgoTicketPrinter\s*\(|\.print\s*\(\s*paper|PrintManager|PaperArt\.render\s*\(|FlavourDevices\.printer\s*\(""",
+        """\bchoosePrinter\s*\(|PrinterChosenAtPrint\s*\(|TicketPrintAction\s*\(|AndroidTicketPrinter\s*\(|NexgoTicketPrinter\s*\(|MorefunTicketPrinter\s*\(|MoniepointTicketPrinter\s*\(|MoniepointPrintBroadcast\.send\s*\(|\.print\s*\(\s*paper|PrintManager|PaperArt\.render\s*\(|FlavourDevices\.printer\s*\(""",
     )
 
     /** Where printing may appear: the ticket screen, and the printer seam's own files. */
@@ -35,6 +35,8 @@ class PrintReachTest {
         "FlavourDevices.kt", // standard: none; nexgo: the Nexgo printer
         "NexgoTicketPrinter.kt", // the Nexgo printer itself
         "MorefunTicketPrinter.kt", // MORE-1: the YSDK printer itself
+        "MoniepointTicketPrinter.kt", // MONI-1: the P8's print broadcast, from the paper
+        "MoniepointPrintBroadcast.kt", // MONI-1: the payload and the send, one class
     )
 
     @Test fun `printing appears only in the ticket screen and the printer seam`() {
@@ -77,7 +79,7 @@ class PrintReachTest {
 
     @Test fun `the print path never calls the backend, so it creates no ticket and no payment`() {
         val backend = Regex("""BackendClient|/tickets|/payments|HttpURLConnection|openConnection""")
-        val path = sources.filterKeys { it.substringAfterLast('/') in printFiles + setOf("DeviceExtras.kt", "NexgoDevice.kt", "MorefunDevice.kt") }
+        val path = sources.filterKeys { it.substringAfterLast('/') in printFiles + setOf("DeviceExtras.kt", "NexgoDevice.kt", "MorefunDevice.kt", "MoniepointDevice.kt") }
         assertTrue(path.size >= 5)
         assertEquals(emptySet<String>(), path.filter { (_, src) -> backend.containsMatchIn(src) }.keys)
     }
@@ -95,6 +97,19 @@ class PrintReachTest {
         assertTrue("CameraX only", flavour.values.any { it.contains("override fun scanIntent(context: Context): Intent? = null") })
     }
 
+    @Test fun `MONI-1 - the P8 gets the paper as one PNG image through the one sending class, never text, and never scans`() {
+        val printer = sources.filter { (path, _) -> path.endsWith("/MoniepointTicketPrinter.kt") }.values.single()
+        assertTrue(printer.contains("PaperArt.render(activity, paper, ticketWidthDots(paperWidthDots()))"))
+        assertTrue(printer.contains("image.compress(Bitmap.CompressFormat.PNG, 100, it)"))
+        assertTrue(printer.contains("MoniepointPrintBroadcast.send(app, receiver, png)"))
+        val flavour = sources.filter { (path, _) -> path.contains("src/moniepoint/") }
+        val sends = flavour.filter { (_, src) -> Regex("""sendBroadcast\s*\(""").containsMatchIn(src) }.keys.map { it.substringAfterLast('/') }
+        assertEquals("one class sends", listOf("MoniepointPrintBroadcast.kt"), sends)
+        assertEquals("no text item type anywhere in the build", emptySet<String>(),
+            flavour.filter { (_, src) -> Regex(""""(TITLE|LABEL|KEY_VALUE|QR|ITEMS)"""").containsMatchIn(src) }.keys)
+        assertTrue("CameraX only", flavour.values.any { it.contains("override fun scanIntent(context: Context): Intent? = null") })
+    }
+
     @Test fun `the QR on every printed ticket is the paper's token, drawn by us`() {
         val tp = named("TicketPrint.kt").values.single()
         assertTrue(tp.contains("QrCodec.render(paper.qrToken"))
@@ -108,6 +123,6 @@ class PrintReachTest {
 }
 
 /** Every app source of every build flavour: src/main, src/standard and src/nexgo. */
-fun appSources(): List<File> = listOf("src/main/java", "src/standard/java", "src/nexgo/java", "src/morefun/java")
+fun appSources(): List<File> = listOf("src/main/java", "src/standard/java", "src/nexgo/java", "src/morefun/java", "src/moniepoint/java")
     .map(::File).filter { it.isDirectory }
     .flatMap { dir -> dir.walkTopDown().filter { it.isFile && it.extension in setOf("kt", "java") }.toList() }
