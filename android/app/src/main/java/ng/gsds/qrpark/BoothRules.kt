@@ -245,4 +245,28 @@ fun isPaystackCheckout(url: String): Boolean {
         (host == "paystack.com" || host.endsWith(".paystack.com"))
 }
 
-fun checkoutToOpen(url: String?): String? = url?.takeIf(::isPaystackCheckout)
+/** PAY-2: Monnify's sandbox checkout host, from its docs' checkoutUrl example. The live host is not documented: none is allowed. */
+const val MONNIFY_SANDBOX_CHECKOUT_HOST = "sandbox.sdk.monnify.com"
+
+/**
+ * PAY-2: the checkout the booth may open, whichever gateway the server uses:
+ * https, port 443 (or none), no user part, and EXACTLY a Paystack host
+ * (paystack.com or a subdomain) or Monnify's sandbox checkout host. The host
+ * is read from the raw string, because java.net.URI rejects the '|' in
+ * Monnify's links (".../checkout/MNFY|...|..."). Strict, like
+ * isPaystackCheckout: lower-case only, and any whitespace or backslash is
+ * refused outright. Anything else is not opened, and the address is never
+ * shown, stored or logged.
+ */
+fun isApprovedCheckout(url: String): Boolean {
+    if (url.any { it.isWhitespace() || it == '\\' }) return false
+    val authority = Regex("^https://([^/?#]*)(?:[/?#]|$)").find(url)?.groupValues?.get(1) ?: return false
+    if ('@' in authority) return false
+    val hostPort = Regex("^([a-z0-9.-]+)(?::([0-9]+))?$").matchEntire(authority) ?: return false
+    val port = hostPort.groupValues[2]
+    if (port.isNotEmpty() && port != "443") return false
+    val host = hostPort.groupValues[1]
+    return host == "paystack.com" || host.endsWith(".paystack.com") || host == MONNIFY_SANDBOX_CHECKOUT_HOST
+}
+
+fun checkoutToOpen(url: String?): String? = url?.takeIf(::isApprovedCheckout)

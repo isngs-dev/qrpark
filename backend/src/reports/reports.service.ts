@@ -252,7 +252,7 @@ export class ReportsService {
     if (!row) throw new NotFoundException('No ticket found');
     const payments = await this.prisma.$queryRawUnsafe<Array<Record<string, any>>>(
       `SELECT p.id::text AS id, p.reference, p.method::text AS method, p.status::text AS status, p.amount_kobo,
-              p.created_at, p.paid_at, p.paystack_paid_at,
+              p.provider::text AS provider, p.created_at, p.paid_at, p.paystack_paid_at,
               g.id::text AS g_id, g.code AS g_code, g.name AS g_name, u.id::text AS u_id, u.name AS u_name, u.deleted_at AS u_del,
               a.occurred_at AS cancelled_at, (a.detail->>'forced')::boolean AS forced
          FROM payment p JOIN gate g ON g.id = p.gate_id JOIN app_user u ON u.id = p.operator_id
@@ -281,10 +281,12 @@ export class ReportsService {
       ticket: this.txRow(row),
       payments: payments.map((p) => ({
         id: p.id as string,
-        // Our own reference (Paystack's transaction reference for a card): how a payment is found
-        // in the Paystack dashboard, e.g. to refund a DUPLICATE. Nothing else of Paystack's is returned.
+        // Our own reference (the gateway's payment reference for a card): how a payment is found
+        // in that gateway's dashboard, e.g. to refund a DUPLICATE. Nothing else of the gateway's is returned.
         reference: p.reference as string,
         method: p.method as string,
+        // PAY-2: PAYSTACK or MONNIFY for a card, null for cash.
+        provider: (p.provider as string | null) ?? null,
         status: p.status as string,
         amountKobo: n(p.amount_kobo),
         createdAt: p.created_at as Date,
@@ -481,7 +483,7 @@ export class ReportsService {
   /** DUPLICATE (to refund) and cancelled card payments in [r]: listed, never counted as revenue. */
   private async notRevenue(siteId: string, r: Range) {
     const duplicates = await this.prisma.$queryRawUnsafe<Array<any>>(
-      `SELECT p.reference, t.ticket_number, p.amount_kobo, p.paystack_paid_at, p.updated_at,
+      `SELECT p.reference, t.ticket_number, p.amount_kobo, p.paystack_paid_at, p.updated_at, p.provider::text AS provider,
               g.id::text AS g_id, g.code AS g_code, g.name AS g_name, u.id::text AS u_id, u.name AS u_name, u.deleted_at AS u_del
          FROM payment p JOIN ticket t ON t.id = p.ticket_id JOIN gate g ON g.id = p.gate_id JOIN app_user u ON u.id = p.operator_id
         WHERE p.site_id = $1::uuid AND p.status = 'DUPLICATE' AND ${inRange('COALESCE(p.paystack_paid_at, p.updated_at)', 2, 3)}
@@ -489,7 +491,7 @@ export class ReportsService {
       siteId, r.from, r.to,
     );
     const cancelled = await this.prisma.$queryRawUnsafe<Array<any>>(
-      `SELECT p.reference, t.ticket_number, p.amount_kobo, a.occurred_at, (a.detail->>'forced')::boolean AS forced,
+      `SELECT p.reference, t.ticket_number, p.amount_kobo, a.occurred_at, (a.detail->>'forced')::boolean AS forced, p.provider::text AS provider,
               g.id::text AS g_id, g.code AS g_code, g.name AS g_name, u.id::text AS u_id, u.name AS u_name, u.deleted_at AS u_del
          FROM audit_log a JOIN payment p ON p.id::text = a.target_id AND a.target_type = 'payment'
          JOIN ticket t ON t.id = p.ticket_id JOIN gate g ON g.id = p.gate_id JOIN app_user u ON u.id = p.operator_id
@@ -503,9 +505,10 @@ export class ReportsService {
         ticketNumber: d.ticket_number as string,
         amountKobo: n(d.amount_kobo),
         paystackPaidAt: (d.paystack_paid_at as Date | null) ?? null,
+        provider: d.provider as string,
         booth: gate(d.g_id, d.g_code, d.g_name),
         operator: person(d.u_id, d.u_name, d.u_del),
-        note: 'Not revenue: refund it in the Paystack dashboard.',
+        note: `Not revenue: refund it in the ${gatewayName(d.provider)} dashboard.`,
       })),
       cancelled: cancelled.map((c) => ({
         reference: c.reference as string,
@@ -513,6 +516,7 @@ export class ReportsService {
         amountKobo: n(c.amount_kobo),
         cancelledAt: c.occurred_at as Date,
         forced: Boolean(c.forced),
+        provider: c.provider as string,
         booth: gate(c.g_id, c.g_code, c.g_name),
         operator: person(c.u_id, c.u_name, c.u_del),
       })),
@@ -544,7 +548,7 @@ export class ReportsService {
       yield* paid;
       yield [
         ...duplicates.map((d) => line(d.paystackPaidAt, d.ticketNumber, 'CARD', 'DUPLICATE', false, d.amountKobo, d.booth?.name, d.operator?.label, d.reference, d.note)),
-        ...cancelled.map((c) => line(c.cancelledAt, c.ticketNumber, 'CARD', 'CANCELLED', false, c.amountKobo, c.booth?.name, c.operator?.label, c.reference, c.forced ? 'Cancelled (forced: Paystack could not be reached)' : 'Cancelled at the booth')),
+        ...cancelled.map((c) => line(c.cancelledAt, c.ticketNumber, 'CARD', 'CANCELLED', false, c.amountKobo, c.booth?.name, c.operator?.label, c.reference, c.forced ? `Cancelled (forced: ${gatewayName(c.provider)} could not be reached)` : 'Cancelled at the booth')),
       ];
     }
     return {
@@ -699,3 +703,7 @@ async function* cells<R>(pages: AsyncIterable<R[]>, row: (r: R) => string[]): As
   for await (const page of pages) yield page.map(row);
 }
 
+/** PAY-2: a card payment's gateway, by name, for report notes. */
+function gatewayName(provider: string | null | undefined): string {
+  return provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
+}

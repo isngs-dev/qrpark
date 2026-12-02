@@ -37,7 +37,8 @@ cash or card, exit requires PAID.
 | `user_role` | `ADMIN`, `ENTRY_OPERATOR`, `EXIT_OPERATOR`, `PAYMENT_OPERATOR` |
 | `gate_direction` | The kind of location: `ENTRY`, `EXIT`, `BOOTH` |
 | `payment_method` | `CASH`, `CARD` |
-| `payment_status` | `PENDING`, `SUCCESS`, `FAILED`, `ABANDONED`, `DUPLICATE`. A cash payment is SUCCESS when recorded. DUPLICATE: Paystack confirmed a card payment for a ticket already PAID; terminal, not revenue, refunded in the Paystack dashboard |
+| `payment_provider` | `PAYSTACK`, `MONNIFY` (PAY-2). The card gateway a payment was started with; set once, for card payments only |
+| `payment_status` | `PENDING`, `SUCCESS`, `FAILED`, `ABANDONED`, `DUPLICATE`. A cash payment is SUCCESS when recorded. DUPLICATE: the payment's gateway confirmed a card payment for a ticket already PAID; terminal, not revenue, refunded in that gateway's dashboard |
 | `ticket_payment_status` | `UNPAID`, `PAID` |
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
 | `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation) |
@@ -202,14 +203,17 @@ One row per payment attempt at a booth; at most one SUCCESS per ticket.
 | ticket_id | uuid | no | The ticket paid for |
 | amount_kobo | integer | no | `payment_amount_kobo_check`: > 0. **Equals the ticket's fee snapshot**: (ticket_id, amount_kobo) → ticket (id, fee_kobo) (`payment_ticket_id_amount_kobo_fkey`) |
 | method | payment_method | no | CASH or CARD |
-| reference | text | no | UNIQUE (`payment_reference_key`). Ours, for cash too; for a card also Paystack's (the webhook idempotency key). `payment_reference_check`: 1–100 characters |
+| reference | text | no | UNIQUE (`payment_reference_key`). Ours, for cash too; for a card also the gateway's (Paystack's reference, Monnify's `paymentReference`; the webhook idempotency key). Never reused, whatever the provider. `payment_reference_check`: 1–100 characters |
 | idempotency_key | text | no | UNIQUE (`payment_idempotency_key_key`). From the booth app, one per attempt. `payment_idempotency_key_check`: 1–100 characters |
 | operator_id | uuid | no | FK → app_user (payment operator) |
 | gate_id | uuid | no | FK → gate (booth) |
 | device_ref | text | no | The booth app's installation id. `payment_device_ref_check`: 1–64 characters |
 | status | payment_status | no | default PENDING |
-| authorization_url, access_code | text | yes | Card only: Paystack's checkout. Returned to the operator only while PENDING. Never logged |
-| paystack_event | jsonb | yes | Card only: the last verified Paystack payload, with `authorization.authorization_code` removed. Never logged |
+| provider | payment_provider | yes | PAY-2. Card only: the gateway the payment was started with (PAYMENT_PROVIDER at that moment). `payment_provider_iff_card`: set if and only if CARD. Never changes (`payment_guard`). Every confirmation goes through it |
+| authorization_url, access_code | text | yes | Card only: the gateway's checkout (Paystack's, or Monnify's `checkoutUrl`); `access_code` is Paystack's only. Returned to the operator only while PENDING. Never logged |
+| gateway_reference | text | yes | PAY-2. Monnify only: its `transactionReference`. Reconciliation only; never a credential, never in a QR. May be set once, then never changes (`payment_guard`) |
+| gateway_event | jsonb | yes | PAY-2. Monnify only: its last verified answer, allow-listed fields only (`paymentStatus`, `amountPaid`, `totalPayable`, `paymentReference`, `transactionReference`, `paidOn`, `paymentMethod`, `currency`); never card details. Never logged |
+| paystack_event | jsonb | yes | Card only, Paystack only: the last verified Paystack payload, with `authorization.authorization_code` removed. Never logged |
 | paid_at | timestamptz | yes | Backend time when SUCCESS was recorded. `payment_paid_at_iff_success_check`: set if and only if SUCCESS |
 | paystack_paid_at | timestamptz | yes | Card only: Paystack's own paid time. Reconciliation only, never used for validity |
 | created_at, updated_at | timestamptz | no | |
@@ -218,13 +222,24 @@ Rules:
 - `payment_one_success_per_ticket`: `UNIQUE (ticket_id) WHERE status = 'SUCCESS'`.
 - `payment_one_pending_per_ticket`: `UNIQUE (ticket_id) WHERE status = 'PENDING'`.
 - `payment_one_pending_per_operator` (from 0001): `UNIQUE (operator_id) WHERE status = 'PENDING'`.
-- `payment_cash_check`: a cash payment is SUCCESS and carries no Paystack field.
-- `payment_duplicate_check`: DUPLICATE is a card status and keeps Paystack's payload.
+- `payment_cash_check`: a cash payment is SUCCESS and carries no gateway field:
+  no Paystack field, and (0007) no `provider`, `gateway_reference` or `gateway_event`.
+- `payment_duplicate_check` (0007): DUPLICATE is a card status and keeps the
+  stored answer of the payment's OWN gateway: `paystack_event` for PAYSTACK,
+  `gateway_event` for MONNIFY.
+- `payment_provider_iff_card` (0007): `provider` is set if and only if the method is CARD.
+- `payment_provider_answer_check`, `payment_provider_gateway_check` (0007):
+  each provider keeps only its own answer (a MONNIFY payment has no Paystack
+  field; a PAYSTACK payment no `gateway_reference` or `gateway_event`).
 - `payment_guard` (BEFORE UPDATE): never change `ticket_id`, `amount_kobo`,
   `method`, `reference`, `idempotency_key`, `operator_id`, `gate_id`,
-  `device_ref`, `site_id`; a SUCCESS or DUPLICATE payment never changes status
-  (the freeze). A late answer stays possible: PENDING, FAILED or ABANDONED may
-  still become SUCCESS or DUPLICATE.
+  `device_ref`, `site_id`, `provider` (0007); `gateway_reference` may go from
+  NULL to a value once and never changes after (0007); a SUCCESS or DUPLICATE
+  payment never changes status (the freeze). A late answer stays possible:
+  PENDING, FAILED or ABANDONED may still become SUCCESS or DUPLICATE.
+- The three partial unique indexes take no notice of the provider: one PENDING
+  per operator and per ticket, and one SUCCESS per ticket, hold across Paystack
+  and Monnify payments together.
 
 Indexes: `(id, ticket_id)` UNIQUE (target of the ticket's key), `(ticket_id)`,
 `(site_id, status)`.
@@ -288,3 +303,4 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0004_payment_cancelled` | 4b | `ALTER TYPE audit_action ADD VALUE 'PAYMENT_CANCELLED'`, for `POST /payments/:id/cancel`. Needed because `audit_action` is a Postgres enum. Nothing else changes: a cancelled payment is `ABANDONED`, and the audit row holds the operator and whether it was forced. Adds a value only, so it runs over existing data unchanged |
 | `0005_login_throttled` | H1 | `ADD VALUE 'LOGIN_THROTTLED'`; `audit_log.actor_id` nullable, with `audit_log_actor_required_check` keeping it required for every other action (compares the action's text, so the new value is not used in the transaction that adds it). Runs over existing rows unchanged (dev copy: row counts identical before and after) |
 | `0006_audit_log_no_truncate` | 6a | `audit_log_no_truncate`: BEFORE TRUNCATE, FOR EACH STATEMENT, the same function (`audit_log is append-only: TRUNCATE refused`). L2. Touches no row (dev copy: every table's count identical before and after) |
+| `0007_payment_provider` | PAY-2 | `payment_provider` enum; `payment.provider`, `gateway_reference`, `gateway_event`. Every existing CARD row backfilled to PAYSTACK BEFORE the new rules (cash stays NULL); then `payment_provider_iff_card`, `payment_provider_answer_check`, `payment_provider_gateway_check`, `payment_cash_check` and `payment_duplicate_check` replaced, and `payment_guard` replaced (provider never changes; gateway_reference set once). Proved on a database already holding Paystack card rows in every status, cash rows and DUPLICATE rows (PAY-2 evidence) |

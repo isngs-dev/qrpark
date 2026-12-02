@@ -192,16 +192,22 @@ export async function rawInsertPayment(
     idempotencyKey?: string;
     operatorId?: string;
     paystackEvent?: boolean;
+    /** PAY-2: the card's provider (default PAYSTACK for a card, NULL for cash); null forces none. */
+    provider?: 'PAYSTACK' | 'MONNIFY' | null;
+    /** PAY-2: store a Monnify answer in gateway_event. */
+    gatewayEvent?: boolean;
+    gatewayReference?: string | null;
   } = {},
 ): Promise<{ id: string }> {
   const method = o.method ?? 'CARD';
   const status = o.status ?? (method === 'CASH' ? 'SUCCESS' : 'PENDING');
   const rows = await tx.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO payment (id, site_id, ticket_id, method, reference, idempotency_key, operator_id, gate_id, device_ref,
-       amount_kobo, status, paid_at, paystack_event, updated_at)
+       amount_kobo, status, paid_at, paystack_event, updated_at, provider, gateway_event, gateway_reference)
      VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::payment_method, $4, $5, $6::uuid, $7::uuid, 'test-device',
        $8::int, $9::payment_status, CASE WHEN $9 = 'SUCCESS' THEN now() END,
-       CASE WHEN $10 THEN '{"reference":"x"}'::jsonb END, now())
+       CASE WHEN $10 THEN '{"reference":"x"}'::jsonb END, now(), $11::payment_provider,
+       CASE WHEN $12 THEN '{"paymentStatus":"PAID"}'::jsonb END, $13)
      RETURNING id::text`,
     fx.siteId,
     ticketId,
@@ -213,6 +219,9 @@ export async function rawInsertPayment(
     o.amountKobo ?? 50_000,
     status,
     o.paystackEvent ?? false,
+    o.provider === undefined ? (method === 'CARD' ? 'PAYSTACK' : null) : o.provider,
+    o.gatewayEvent ?? false,
+    o.gatewayReference ?? null,
   );
   return rows[0];
 }

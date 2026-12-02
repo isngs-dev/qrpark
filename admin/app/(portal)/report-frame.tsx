@@ -51,7 +51,7 @@ export function ReportFrame({
       {children}
       <p className="mt-8 border-t border-line pt-3 text-xs text-ink-soft">
         Read-only. Nothing here can change a payment: there are no refunds, reversals or corrections in this system. A card refund
-        is made in the Paystack dashboard.
+        is made in the card gateway's dashboard (Paystack or Monnify).
       </p>
     </>
   );

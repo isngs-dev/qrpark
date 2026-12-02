@@ -12,7 +12,7 @@ import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { AuditService } from '../audit/audit.service';
 import { LockService } from '../lock/lock.service';
-import { PaystackGateway } from '../paystack/paystack.gateway';
+import { GatewayRegistry } from '../gateways/payment-gateway';
 import { windowExpired } from '../paystack/verdicts';
 import { ReconciliationService } from '../jobs/reconciliation.service';
 import { verifyDelays } from '../jobs/verify-schedule';
@@ -79,7 +79,7 @@ export class PaymentsService {
     private readonly site: SiteService,
     private readonly audit: AuditService,
     private readonly lock: LockService,
-    private readonly gateway: PaystackGateway,
+    private readonly gateways: GatewayRegistry,
     private readonly settlement: SettlementService,
     private readonly jobs: ReconciliationService,
   ) {}
@@ -162,10 +162,16 @@ export class PaymentsService {
 
   // ------------------------------------------------------------------ card
 
-  /** Starts a Paystack checkout for the ticket's fee. Returns the payment view and whether it is new. */
+  /**
+   * Starts a checkout for the ticket's fee with the gateway the server is set
+   * to (PAYMENT_PROVIDER), and records that gateway on the payment: it is
+   * confirmed through it for good. Returns the payment view and whether it is new.
+   */
   async startCard(actor: Actor, input: BoothInput, deviceRef: string) {
     const siteId = await this.site.getId();
-    if (!this.gateway.isConfigured()) {
+    const gateway = this.gateways.current();
+    const name = providerName(gateway.provider);
+    if (!gateway.isConfigured()) {
       throw new ServiceUnavailableException('Payments are not configured on this server.');
     }
     const gate = await locationFor(this.prisma, actor, siteId, 'BOOTH');
@@ -201,6 +207,7 @@ export class PaymentsService {
                   ticketId,
                   amountKobo: ticket.fee_kobo,
                   method: 'CARD',
+                  provider: gateway.provider,
                   status: 'PENDING',
                   reference: newPaymentReference(),
                   idempotencyKey: input.idempotencyKey,
@@ -229,7 +236,7 @@ export class PaymentsService {
 
         // The row exists before the customer can pay, so a webhook that
         // arrives first still finds it.
-        const result = await this.gateway.initialize({
+        const result = await gateway.initialize({
           reference: payment.reference,
           amountKobo: payment.amountKobo,
           email: payerEmail(null),
@@ -237,10 +244,10 @@ export class PaymentsService {
 
         if (result.outcome === 'refused') {
           // A clear "no": no charge exists and none can appear.
-          await this.settlement.abandon(payment.id, payment.reference, 'Paystack refused to start it');
+          await this.settlement.abandon(payment.id, payment.reference, `${name} refused to start it`);
           throw new BadGatewayException({
             statusCode: 502,
-            message: 'Paystack refused to start this payment. Try again; if it repeats, tell the administrator.',
+            message: `${name} refused to start this payment. Try again; if it repeats, tell the administrator.`,
             paymentId: payment.id,
           });
         }
@@ -250,7 +257,7 @@ export class PaymentsService {
           await this.scheduleChecks(siteId, payment.reference, 'unknown');
           throw new ServiceUnavailableException({
             statusCode: 503,
-            message: 'Paystack did not answer. Do not take payment again; this one is being checked.',
+            message: `${name} did not answer. Do not take payment again; this one is being checked.`,
             outcome: 'unknown',
             paymentId: payment.id,
           });
@@ -258,10 +265,10 @@ export class PaymentsService {
 
         const saved = await this.prisma.payment.update({
           where: { id: payment.id },
-          data: { authorizationUrl: result.authorizationUrl, accessCode: result.accessCode },
+          data: { authorizationUrl: result.checkoutUrl, accessCode: result.accessCode, gatewayReference: result.gatewayReference },
         });
         await this.scheduleChecks(siteId, saved.reference, 'accepted');
-        this.logger.log(`Paystack checkout ${saved.reference} started at ${gate.code} by ${actor.id}`);
+        this.logger.log(`${name} checkout ${saved.reference} started at ${gate.code} by ${actor.id}`);
         return { created: true, payment: await this.view(this.prisma, saved) };
       },
       'take this payment',
@@ -320,17 +327,23 @@ export class PaymentsService {
       });
     }
 
-    const answer = await this.gateway.verify(payment.reference);
+    // PAY-2: asked of THIS payment's gateway. Without its keys the answer is
+    // unknown: it can only be cancelled with force, never marked paid.
+    const gateway = this.gateways.forPayment(payment);
+    const name = providerName(gateway.provider);
+    const answer = gateway.isConfigured()
+      ? await gateway.verify(payment.reference)
+      : { kind: 'unknown' as const, data: null, message: 'not configured' };
     if (answer.kind === 'success' && answer.data) {
-      const settled = await this.settlement.settleSuccess(payment.reference, answer.data, 'verify');
+      const settled = await this.settlement.settleSuccess(payment.reference, answer.data, 'verify', gateway.provider);
       const now = await this.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
       if (settled === 'amount-mismatch') {
-        throw new ConflictException('Paystack reports a payment that does not match this ticket. Not cancelled; tell the administrator.');
+        throw new ConflictException(`${name} reports a payment that does not match this ticket. Not cancelled; tell the administrator.`);
       }
       return { outcome: 'ALREADY_PAID', forced: false, payment: await this.view(this.prisma, now) };
     }
     if (answer.kind === 'failed') {
-      await this.settlement.markFailed(payment.reference, answer.data ?? {});
+      await this.settlement.markFailed(payment.reference, answer.data ?? {}, gateway.provider);
       const now = await this.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
       return { outcome: now.status === 'FAILED' ? 'FAILED' : outcomeOf(now.status), forced: false, payment: await this.view(this.prisma, now) };
     }
@@ -339,7 +352,7 @@ export class PaymentsService {
       throw new ServiceUnavailableException({
         statusCode: 503,
         message:
-          'Paystack could not be reached, so it cannot be confirmed that the customer has not paid. ' +
+          `${name} could not be reached, so it cannot be confirmed that the customer has not paid. ` +
           'Cancel anyway only if the customer did not pay by card.',
         outcome: 'unknown',
         canForce: true,
@@ -371,7 +384,7 @@ export class PaymentsService {
     }
     this.logger.log(
       `Payment ${payment.reference} for ticket ${result.ticketNumber} CANCELLED at the booth by ${actor.id}` +
-        (forced ? ' (forced: Paystack could not be reached)' : ''),
+        (forced ? ` (forced: ${name} could not be reached)` : ''),
     );
     return { outcome: 'CANCELLED', forced, payment: await this.view(this.prisma, now) };
   }
@@ -495,6 +508,8 @@ export class PaymentsService {
       amountKobo: payment.amountKobo,
       createdAt: payment.createdAt,
       paidAt: payment.paidAt,
+      // PAY-2: which gateway (display only; the app opens what it is given).
+      provider: payment.provider,
       // The checkout only while there is something to pay on it.
       authorizationUrl: pending ? payment.authorizationUrl : null,
       accessCode: pending ? payment.accessCode : null,
@@ -511,6 +526,7 @@ export interface PaymentView {
   amountKobo: number;
   createdAt: Date;
   paidAt: Date | null;
+  provider: Payment['provider'];
   authorizationUrl: string | null;
   accessCode: string | null;
   ticket: TicketSummary;
@@ -543,4 +559,9 @@ function refuse(ticket: LockedTicket): void {
   if (ticket.validation_status === 'VALIDATED') throw new ConflictException('Ticket has already been used');
   if (ticket.payment_status === 'PAID') throw new ConflictException('Ticket is already paid');
   if (ticket.expired) throw new ConflictException('Ticket has expired');
+}
+
+/** The gateway's name in messages to the booth and in logs. */
+function providerName(provider: Payment['provider']): string {
+  return provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
 }

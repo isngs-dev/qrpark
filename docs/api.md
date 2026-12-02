@@ -72,6 +72,8 @@ is added without being listed there.
 | `GET /payments/:id` | | | | yes (own) | |
 | `POST /payments/:id/cancel` | | | | yes (own) | |
 | `POST /paystack/webhook` | signed | | | | |
+| `GET /monnify/return` | public | | | | |
+| `POST /monnify/webhook` | signed | | | | |
 | `POST /tickets/check` | | | yes | yes | yes |
 | `POST /tickets/validate` | | | | | yes |
 | `GET /admin/reports/dashboard` | | yes | | | |
@@ -235,6 +237,11 @@ A settings view:
 
 `paystackMode` is read-only (`"test"` or `"not configured"`), from the
 environment. The backend refuses to start with a live key.
+
+PAY-2 adds two read-only fields, from the environment: `paymentProvider`
+(`"paystack"` or `"monnify"`: the gateway for new card payments) and
+`monnifyMode` (`"sandbox"` when a sandbox Monnify key is set, else
+`"not configured"`). Neither is accepted on PUT.
 
 ### `GET /admin/settings` → 200
 
@@ -608,6 +615,62 @@ HMAC-SHA512 of the exact request bytes with the secret key.
 
 Response: `{ "received": true }`.
 
+PAY-2: a Paystack answer settles only a payment started with Paystack
+(`payment.provider = PAYSTACK`); for any other it is logged
+`WRONG_PROVIDER` and changes nothing.
+
+---
+
+## Payment provider (PAY-2)
+
+The server picks the card gateway for NEW card payments: `PAYMENT_PROVIDER`
+= `paystack` (default) or `monnify`; anything else stops the server from
+starting (so does a non-sandbox Monnify key). The booth app is the same for
+both: `POST /payments/card` starts the payment and returns the checkout in
+`authorizationUrl` (Paystack's checkout, or Monnify's `checkoutUrl` on
+`sandbox.sdk.monnify.com`); `accessCode` is Paystack's only. The payment view
+also carries `provider` (`PAYSTACK`, `MONNIFY`, or `null` for cash), for
+display only.
+
+Every payment keeps its own provider, and every confirmation (the delayed
+checks, the sweep, the late check, cancel, the payment window, the webhooks)
+uses THAT provider, whatever the setting says now. If a payment's provider has
+no keys configured, it stays PENDING with an ERROR log (`PROVIDER_NOT_CONFIGURED`)
+and is never marked paid; cancel then answers 503 with `canForce`, as for a
+gateway that cannot be reached.
+
+**Monnify** (sandbox only): the server signs in (`POST /api/v1/auth/login`),
+starts the checkout (`init-transaction`, the amount in naira written exactly
+from integer kobo, `paymentMethods: ["CARD"]`), and confirms with the query API
+(`GET /api/v2/merchant/transactions/query?paymentReference=`). A payment
+becomes SUCCESS only when that query says `paymentStatus` PAID, our reference,
+`amountPaid` exactly our amount, in NGN. PARTIALLY_PAID, OVERPAID, PENDING,
+FAILED, REVERSED, EXPIRED and anything unknown are never paid. A Monnify
+checkout lives 40 minutes, so an ended Monnify payment is late-checked until
+45 minutes after it started, whatever the payment window. The direct
+card-charge endpoint is never used.
+
+### `GET /monnify/return` (public) → 200, `text/html`
+
+Where Monnify's checkout sends the customer:
+`?paymentReference=...&transactionReference=...&paymentStatus=...`. None of
+these is trusted. For one of OUR PENDING Monnify payments (a `QRP_` reference)
+a verify is asked for, at most once per minute per reference; for anything
+else nothing happens. The page is the same static page for every request
+("Hand the device back to the booth operator..."), `Cache-Control: no-store`.
+At most 30 requests per minute per address: then **429** with the same page.
+
+### `POST /monnify/webhook` (signed) → 200
+
+Monnify's own call (sent signed in production only). In order: at most 120
+per minute per address (**429**); if `MONNIFY_WEBHOOK_IPS` is set, only those
+addresses (**401**); the `monnify-signature` header must be the HMAC-SHA512 of
+the exact request bytes with the Monnify secret key, hex (**401**, nothing
+changes, if bad or missing). A valid `SUCCESSFUL_TRANSACTION` for one of our
+Monnify payments (PENDING, ABANDONED or FAILED) asks for a verify, at most
+once per minute per reference; **the body itself never settles anything**.
+Response: `{ "received": true }`.
+
 ---
 
 ## Scans: validate and check
@@ -800,7 +863,7 @@ Entry gate, Issued by, State, Method, Paid (Lagos), Booth, Paid by, Validated
 
 ```json
 { "ticket": { "...": "a transactions row" },
-  "payments": [ { "id": "uuid", "reference": "QRP_...", "method": "CARD", "status": "ABANDONED", "amountKobo": 50000,
+  "payments": [ { "id": "uuid", "reference": "QRP_...", "method": "CARD", "provider": "PAYSTACK", "status": "ABANDONED", "amountKobo": 50000,
                   "createdAt": "...", "paidAt": null, "paystackPaidAt": null,
                   "booth": { ... }, "operator": { ... },
                   "cancelledAt": "...", "forced": false, "countedAsRevenue": false } ],
@@ -810,7 +873,8 @@ Entry gate, Issued by, State, Method, Paid (Lagos), Booth, Paid by, Validated
 
 Every payment attempt is listed (`countedAsRevenue` is true for SUCCESS only).
 `cancelledAt` and `forced` come from the `PAYMENT_CANCELLED` audit (null if
-not cancelled).
+not cancelled). `provider` (PAY-2) is `PAYSTACK` or `MONNIFY` for a card
+payment, null for cash.
 
 ### `GET /admin/reports/incomplete` → 200 (or CSV)
 
@@ -841,11 +905,15 @@ is `{ count, kobo }`; each split is `{ cash, card, total }`.
   "byDay": [ { "day": "2026-11-09", "cash": { ... }, "card": { ... }, "total": { ... } } ],
   "byBooth": [ { "booth": { ... }, "cash": { ... }, "card": { ... }, "total": { ... } } ],
   "byOperator": [ { "operator": { ... }, "cash": { ... }, "card": { ... }, "total": { ... } } ],
-  "duplicates": [ { "reference": "QRP_...", "ticketNumber": "...", "amountKobo": 50000, "paystackPaidAt": "...",
+  "duplicates": [ { "reference": "QRP_...", "ticketNumber": "...", "amountKobo": 50000, "paystackPaidAt": "...", "provider": "PAYSTACK",
                     "booth": { ... }, "operator": { ... }, "note": "Not revenue: refund it in the Paystack dashboard." } ],
-  "cancelled": [ { "reference": "QRP_...", "ticketNumber": "...", "amountKobo": 50000, "cancelledAt": "...", "forced": false,
+  "cancelled": [ { "reference": "QRP_...", "ticketNumber": "...", "amountKobo": 50000, "cancelledAt": "...", "forced": false, "provider": "PAYSTACK",
                    "booth": { ... }, "operator": { ... } } ] }
 ```
+
+PAY-2: each duplicate and cancelled row names its `provider`; the note and
+the CSV's forced-cancel note name that gateway ("refund it in the Monnify
+dashboard" for a Monnify duplicate). `paystackPaidAt` is null for Monnify.
 
 `byDay` lists every Lagos day from `from` to `to`, oldest first, a day with no
 payment at `{ "count": 0, "kobo": 0 }` (UI-1); its days add up to `total`.

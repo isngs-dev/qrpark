@@ -58,7 +58,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       </Tiles>
 
       <p className="text-xs text-ink-soft">
-        Duplicate card payments (to refund in the Paystack dashboard) and card payments cancelled at the booth are not revenue and
+        Duplicate card payments (to refund in the card gateway's dashboard) and card payments cancelled at the booth are not revenue and
         are never counted in it. See <Link className="text-accent underline" href="/finance">Finance</Link> for the lists.
       </p>
     </ReportFrame>

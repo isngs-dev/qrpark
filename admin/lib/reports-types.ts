@@ -62,10 +62,19 @@ export interface Paged<T> extends Range {
   rows: T[];
 }
 
+export type Provider = 'PAYSTACK' | 'MONNIFY';
+
+/** PAY-2: a card gateway by name. */
+export function gatewayName(provider: Provider | null | undefined): string {
+  return provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
+}
+
 export interface TxPayment {
   id: string;
   reference: string;
   method: 'CASH' | 'CARD';
+  /** PAY-2: the card's gateway; null for cash. */
+  provider: Provider | null;
   status: string;
   amountKobo: number;
   createdAt: string;
@@ -105,8 +114,8 @@ export interface FinanceReport extends Range {
   byDay: Array<{ day: string } & Split>;
   byBooth: Array<{ booth: Place } & Split>;
   byOperator: Array<{ operator: Person } & Split>;
-  duplicates: Array<{ reference: string; ticketNumber: string; amountKobo: number; paystackPaidAt: string | null; booth: Place | null; operator: Person | null; note: string }>;
-  cancelled: Array<{ reference: string; ticketNumber: string; amountKobo: number; cancelledAt: string; forced: boolean; booth: Place | null; operator: Person | null }>;
+  duplicates: Array<{ reference: string; ticketNumber: string; amountKobo: number; paystackPaidAt: string | null; provider: Provider; booth: Place | null; operator: Person | null; note: string }>;
+  cancelled: Array<{ reference: string; ticketNumber: string; amountKobo: number; cancelledAt: string; forced: boolean; provider: Provider; booth: Place | null; operator: Person | null }>;
   // UI-1 analytics: every figure summed by the backend (docs/api.md, finance).
   trend: { bucket: 'day' | 'week' | 'month'; buckets: Array<{ start: string; end: string } & Split> };
   byHour: Array<{ hour: number } & Split>;

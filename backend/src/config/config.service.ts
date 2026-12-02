@@ -4,6 +4,8 @@ import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { AuditService, changes } from '../audit/audit.service';
 import { paystackMode } from '../paystack/verdicts';
+import { paymentProviderSetting } from '../gateways/payment-gateway';
+import { isSandboxApiKey } from '../monnify/verdicts';
 import {
   assertCode,
   assertPaymentWindow,
@@ -33,7 +35,13 @@ const SETTINGS = {
 } as const;
 
 /** Read-only in the portal: from the environment, never stored. */
-const withMode = <T extends object>(settings: T) => ({ ...settings, paystackMode: paystackMode(process.env.PAYSTACK_SECRET_KEY) });
+const withMode = <T extends object>(settings: T) => ({
+  ...settings,
+  paystackMode: paystackMode(process.env.PAYSTACK_SECRET_KEY),
+  // PAY-2: which gateway new card payments use, and Monnify's mode. Read-only.
+  paymentProvider: paymentProviderSetting(process.env.PAYMENT_PROVIDER) === 'MONNIFY' ? 'monnify' : 'paystack',
+  monnifyMode: isSandboxApiKey(process.env.MONNIFY_API_KEY) ? 'sandbox' : 'not configured',
+});
 
 /** A unique-key clash becomes 409 with a plain message. */
 function conflictOn(error: unknown, message: string): never {

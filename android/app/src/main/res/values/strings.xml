@@ -94,7 +94,7 @@
     <string name="checkout_page_failed_body">This says nothing about the payment. If the customer has already been charged, the booth will still be told: it is checking behind this screen. Try again, or close this.</string>
     <string name="checkout_page_reason">Reason: %1$s</string>
     <string name="checkout_page_retry">Try again</string>
-    <string name="checkout_not_paystack">This is not Paystack\'s checkout, so it was not opened.</string>
+    <string name="checkout_not_paystack">This is not an approved payment checkout, so it was not opened.</string>
 
     <!-- Exit -->
     <string name="exit_mode">Exit</string>

@@ -29,6 +29,10 @@ export interface Settings {
   updatedAt: string;
   /** Read-only, from the backend's environment: "test" or "not configured". */
   paystackMode: string;
+  /** PAY-2, read-only: the gateway for NEW card payments, "paystack" or "monnify". */
+  paymentProvider: string;
+  /** PAY-2, read-only: "sandbox" or "not configured". */
+  monnifyMode: string;
 }
 
 export type LocationKind = 'ENTRY' | 'BOOTH' | 'EXIT';

@@ -267,6 +267,59 @@ In **qrpark's own** Paystack test business: Settings → API Keys & Webhooks →
 webhook's signature is verified with the test secret key; without the webhook,
 card payments are still confirmed by the delayed checks and the sweep.
 
+## 10b. Payment provider: Paystack or Monnify (PAY-2) — *not run yet*
+
+The server, not the app, picks the card gateway for **new** card payments:
+`PAYMENT_PROVIDER=paystack` (the default) or `monnify`. Any other value stops
+the api from starting. Each payment remembers its own gateway and is always
+confirmed through it, so an open Paystack payment is still checked with
+Paystack after a flip to Monnify, and the other way round. Sandbox and test
+keys only: a live Monnify key (`MK_PROD_`) stops the api, and the Monnify base
+URL is fixed to the sandbox in code.
+
+**Set the Monnify sandbox keys** (once). Use the same hidden-prompt pattern as
+section 6; no value is ever echoed:
+
+```bash
+cd /opt/qrpark
+read -r -s -p "Monnify SANDBOX API key (MK_TEST_...): " v && echo && echo "MONNIFY_API_KEY=$v" >> .env; unset v
+read -r -s -p "Monnify SANDBOX secret key: " v && echo && echo "MONNIFY_SECRET_KEY=$v" >> .env; unset v
+read -r -s -p "Monnify SANDBOX contract code: " v && echo && echo "MONNIFY_CONTRACT_CODE=$v" >> .env; unset v
+echo "MONNIFY_REDIRECT_URL=https://qrpark-api.gsds.com.ng/monnify/return" >> .env
+grep -c '^MONNIFY_API_KEY=MK_TEST_' .env    # must print 1
+```
+
+**Flip to Monnify for a Moniepoint test:**
+
+1. In the portal, **Transactions**: make sure no card payment is PENDING (wait
+   for any open one to end, or cancel it at the booth).
+2. Set it, then restart the api:
+   ```bash
+   sed -i 's/^PAYMENT_PROVIDER=.*/PAYMENT_PROVIDER=monnify/' .env
+   grep -q '^PAYMENT_PROVIDER=' .env || echo 'PAYMENT_PROVIDER=monnify' >> .env
+   docker compose -f compose.prod.yml --env-file .env up -d api
+   ```
+3. Check: `docker compose -f compose.prod.yml logs --tail=20 api` shows a
+   clean start; the portal's **Settings** shows "Payment provider: monnify" and
+   "Monnify mode: sandbox".
+4. One TEST card payment at a booth: the checkout opens on
+   `sandbox.sdk.monnify.com`; after paying, the booth shows Paid. In sandbox,
+   Monnify sends no signed webhook: the payment is confirmed by our verify when
+   the customer returns, by the delayed checks, and by the sweep.
+
+**Flip back to Paystack:** `PAYMENT_PROVIDER=paystack` the same way, then
+restart the api. **Keep the Monnify keys in `.env`** until every Monnify card
+payment has ended (none PENDING; the last late check runs up to 45 minutes
+after a Monnify payment started): those payments are still checked through
+Monnify. Without its keys, an open Monnify payment stays PENDING with an
+ERROR `PROVIDER_NOT_CONFIGURED` in the log, and is never marked paid.
+
+**Monnify webhook** (production only; sandbox sends none signed): in the
+Monnify dashboard, Developers → Webhook URLs → Transaction Completion =
+`https://qrpark-api.gsds.com.ng/monnify/webhook`. Optionally
+`MONNIFY_WEBHOOK_IPS=35.242.133.146` (the address in Monnify's docs). A webhook
+never marks a payment paid by itself: it only triggers a verify.
+
 ## 11. Backups — *not run yet on the server (proved locally)*
 
 ```bash

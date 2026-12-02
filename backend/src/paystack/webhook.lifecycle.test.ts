@@ -159,7 +159,7 @@ test('Q2: card SUCCESS after the ticket expired -> SUCCESS, ticket PAID, still E
   const ref = `QRP_${randomBytes(12).toString('hex')}`;
   const p = await t.prisma.payment.create({
     data: {
-      siteId: t.siteId, ticketId: ticket.id, amountKobo: ticket.feeKobo, method: 'CARD', reference: ref,
+      siteId: t.siteId, ticketId: ticket.id, amountKobo: ticket.feeKobo, method: 'CARD', provider: 'PAYSTACK', reference: ref,
       idempotencyKey: newKey(), operatorId: t.users.booth.id, gateId: t.boothGateId, deviceRef: 'd', status: 'ABANDONED',
     },
   });

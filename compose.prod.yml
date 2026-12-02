@@ -82,6 +82,14 @@ services:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       QRPARK_CLIENT_ADDRESS_SECRET: ${QRPARK_CLIENT_ADDRESS_SECRET:?set QRPARK_CLIENT_ADDRESS_SECRET in .env}
       PAYSTACK_SECRET_KEY: ${PAYSTACK_SECRET_KEY:-}
+      # PAY-2: the gateway for new card payments, and Monnify's SANDBOX keys
+      # (docs/07, "Payment provider"). Empty values are fine for paystack.
+      PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:-paystack}
+      MONNIFY_API_KEY: ${MONNIFY_API_KEY:-}
+      MONNIFY_SECRET_KEY: ${MONNIFY_SECRET_KEY:-}
+      MONNIFY_CONTRACT_CODE: ${MONNIFY_CONTRACT_CODE:-}
+      MONNIFY_REDIRECT_URL: ${MONNIFY_REDIRECT_URL:-}
+      MONNIFY_WEBHOOK_IPS: ${MONNIFY_WEBHOOK_IPS:-}
     networks: [data, api_edge]
     depends_on:
       postgres: { condition: service_healthy }

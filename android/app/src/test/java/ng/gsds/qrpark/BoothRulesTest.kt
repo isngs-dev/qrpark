@@ -185,4 +185,58 @@ class BoothRulesTest {
         assertNull(checkoutToOpen("http://checkout.paystack.com/a"))
         assertEquals("https://checkout.paystack.com/a", checkoutToOpen("https://checkout.paystack.com/a"))
     }
+
+    // ------------------------------------------------ PAY-2: Monnify's sandbox checkout too
+
+    private val monnify = "https://sandbox.sdk.monnify.com/checkout/MNFY|20190915200044|000090"
+
+    @Test
+    fun `the booth opens Paystack's checkout and Monnify's sandbox checkout, pipe and all`() {
+        for (ok in listOf(
+            monnify, "https://sandbox.sdk.monnify.com:443/checkout/MNFY|1|2", "https://sandbox.sdk.monnify.com",
+            "https://checkout.paystack.com/abc123", "https://checkout.paystack.com:443/x", "https://paystack.com/pay/x",
+        )) {
+            assertTrue(ok, isApprovedCheckout(ok))
+            assertEquals(ok, checkoutToOpen(ok))
+        }
+    }
+
+    @Test
+    fun `look-alikes of Monnify's checkout are never opened`() {
+        for (bad in listOf(
+            "https://sandbox.sdk.monnify.com.evil.com/checkout/MNFY|1|2", // a longer host
+            "https://evil.com/sandbox.sdk.monnify.com/checkout/x", // the name in the path
+            "https://user@sandbox.sdk.monnify.com/checkout/x", // a user part
+            "https://sandbox.sdk.monnify.com@evil.com/checkout/x", // the name as the user part
+            "https://sandbox.sdk.monnify.com:8443/checkout/x", // a non-443 port
+            "https://sandbox.sdk.monnify.com:/checkout/x", // an empty port
+            "http://sandbox.sdk.monnify.com/checkout/x", // http
+            "HTTPS://SANDBOX.SDK.MONNIFY.COM/checkout/x", // an upper-case scheme and host
+            "https://SANDBOX.sdk.monnify.com/checkout/x", // an upper-case host
+            "https://sandbox.sdk.monnify.com\\@evil.com/x", // a backslash
+            "https://sandbox.sdk.monnify.com\\checkout", // a backslash as a path separator
+            "https://sandbox.sdk.monnify.com /checkout/x", // whitespace
+            " https://sandbox.sdk.monnify.com/checkout/x", // leading whitespace
+            "https://sandbox.sdk.monnify.com/checkout/x\n", // a trailing newline
+            "https://sdk.monnify.com/checkout/x", // not the sandbox host (live is not allowed)
+            "https://checkout.monnify.com/x", "https://sandbox.monnify.com/checkout/x", "https://monnify.com/x",
+            "javascript:alert(1)", "intent://sandbox.sdk.monnify.com#Intent;end", "", "not a url",
+        )) {
+            assertFalse(bad, isApprovedCheckout(bad))
+            assertNull(bad, checkoutToOpen(bad))
+        }
+    }
+
+    @Test
+    fun `every address refused as a Paystack checkout is refused by the wider check too`() {
+        for (bad in listOf(
+            "http://checkout.paystack.com/abc", "https://checkout.paystack.com.evil.example/abc",
+            "https://evil.example/checkout.paystack.com", "https://checkout.paystack.com@evil.example/",
+            "https://user@checkout.paystack.com/", "https://checkout.paystack.com:8443/x", "javascript:alert(1)",
+            "intent://checkout.paystack.com#Intent;end", "https://paystackcom.example/", "", "not a url",
+            "https://checkout.paystack.test/QRP_1", "HTTPS://CHECKOUT.PAYSTACK.COM/x",
+        )) {
+            assertFalse(bad, isApprovedCheckout(bad))
+        }
+    }
 }

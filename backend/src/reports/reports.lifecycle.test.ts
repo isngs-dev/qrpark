@@ -85,11 +85,11 @@ async function pay(tk: { id: string; feeKobo: number }, o: { method: 'CASH' | 'C
   const reference = `QRP_${randomBytes(12).toString('hex')}`;
   const rows = await t.prisma.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO payment (id, site_id, ticket_id, method, reference, idempotency_key, operator_id, gate_id, device_ref,
-       amount_kobo, status, paid_at, paystack_paid_at, paystack_event, updated_at)
+       amount_kobo, status, paid_at, paystack_paid_at, paystack_event, updated_at, provider)
      VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::payment_method, $4, $5, $6::uuid, $7::uuid, 'rep-booth',
        $8::int, $9::payment_status, CASE WHEN $9 = 'SUCCESS' THEN now() END,
        CASE WHEN $3 = 'CARD' THEN now() END,
-       CASE WHEN $3 = 'CARD' THEN jsonb_build_object('reference', $4::text, 'authorization', jsonb_build_object('last4', '4081')) END, now())
+       CASE WHEN $3 = 'CARD' THEN jsonb_build_object('reference', $4::text, 'authorization', jsonb_build_object('last4', '4081')) END, now(), CASE WHEN $3 = 'CARD' THEN 'PAYSTACK'::payment_provider END)
      RETURNING id::text`,
     t.siteId, tk.id, o.method, reference, randomUUID(), o.operatorId, o.boothId, tk.feeKobo, status,
   );
@@ -152,6 +152,30 @@ test('finance: revenue is SUCCESS only, cash and card apart and in total; DUPLIC
     assert.equal(typeof res.body.total[k].kobo, 'number');
     assert.ok(Number.isInteger(res.body.total[k].kobo), 'integer kobo');
   }
+});
+
+test('PAY-2: a Monnify DUPLICATE names Monnify (provider and refund note); the detail shows each payment\'s provider', async () => {
+  const w = await world();
+  const tk = await ticket({ operatorId: w.entryOp.id, gateId: w.entryGate.id, categoryId: w.cat.id });
+  await pay(tk, { method: 'CASH', boothId: w.booth.id, operatorId: w.boothOp.id });
+  const reference = `QRP_${randomBytes(12).toString('hex')}`;
+  await t.prisma.$executeRawUnsafe(
+    `INSERT INTO payment (id, site_id, ticket_id, method, reference, idempotency_key, operator_id, gate_id, device_ref,
+       amount_kobo, status, updated_at, provider, gateway_reference, gateway_event)
+     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, 'CARD', $3, $4, $5::uuid, $6::uuid, 'rep-booth',
+       $7::int, 'DUPLICATE', now(), 'MONNIFY', 'MNFY|TEST|1', jsonb_build_object('paymentReference', $3::text, 'paymentStatus', 'PAID'))`,
+    t.siteId, tk.id, reference, randomUUID(), w.boothOp.id, w.booth.id, tk.feeKobo,
+  );
+  const fin = await admin(`/admin/reports/finance?from=${today}&to=${today}`);
+  const d = fin.body.duplicates.find((x: { reference: string }) => x.reference === reference);
+  assert.ok(d, 'the Monnify DUPLICATE is listed');
+  assert.equal(d.provider, 'MONNIFY');
+  assert.match(d.note, /Monnify dashboard/);
+  const detail = await admin(`/admin/reports/transactions/${tk.id}`);
+  assert.deepEqual(
+    detail.body.payments.map((p: { method: string; provider: string | null }) => [p.method, p.provider]),
+    [['CASH', null], ['CARD', 'MONNIFY']],
+  );
 });
 
 test('finance: a cancelled card payment is listed apart (with forced), never counted; one Paystack later settled is revenue and not "cancelled"', async () => {
@@ -265,11 +289,11 @@ async function paidAt(w: Awaited<ReturnType<typeof world>>, cat: { id: string },
   const at = `${day}T${paidHhmm}:00+01:00`;
   const rows = await t.prisma.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO payment (id, site_id, ticket_id, method, reference, idempotency_key, operator_id, gate_id, device_ref,
-       amount_kobo, status, paid_at, paystack_paid_at, paystack_event, updated_at)
+       amount_kobo, status, paid_at, paystack_paid_at, paystack_event, updated_at, provider)
      VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::payment_method, $4, $5, $6::uuid, $7::uuid, 'rep-booth', $8::int,
        $9::payment_status, CASE WHEN $9 = 'SUCCESS' THEN $10::timestamptz END,
        CASE WHEN $3 = 'CARD' AND $9 = 'SUCCESS' THEN $10::timestamptz END,
-       CASE WHEN $3 = 'CARD' AND $9 = 'SUCCESS' THEN jsonb_build_object('reference', $4::text) END, now())
+       CASE WHEN $3 = 'CARD' AND $9 = 'SUCCESS' THEN jsonb_build_object('reference', $4::text) END, now(), CASE WHEN $3 = 'CARD' THEN 'PAYSTACK'::payment_provider END)
      RETURNING id::text`,
     t.siteId, tk.id, method, `QRP_${randomBytes(12).toString('hex')}`, randomUUID(), w.boothOp.id, w.booth.id, tk.feeKobo, status, at,
   );

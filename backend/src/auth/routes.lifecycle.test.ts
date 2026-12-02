@@ -65,6 +65,10 @@ const ROUTES: Record<string, Access> = {
   'GET /payments/:id': PAYMENT,
   'POST /payments/:id/cancel': PAYMENT,
   'POST /paystack/webhook': 'SIGNED',
+  // PAY-2: Monnify's return page (a static page; at most asks for a verify)
+  // and its webhook (refused without a valid monnify-signature).
+  'GET /monnify/return': 'PUBLIC',
+  'POST /monnify/webhook': 'SIGNED',
   'POST /tickets/validate': EXIT,
   'POST /tickets/check': OPERATORS,
 };

@@ -1,7 +1,7 @@
 package ng.gsds.qrpark
 
 // Copied from eparking 359c0c1 android/pos/app/src/main/java/ng/eparking/pos/CheckoutSheet.kt and adapted
-// (Sprint 4b fix): the first address must pass checkoutToOpen() (https on a Paystack host) or a plain error is
+// (Sprint 4b fix): the first address must pass checkoutToOpen() (https on a Paystack host, or Monnify's sandbox checkout host since PAY-2) or a plain error is
 // shown and nothing loads; navigation https only (CheckoutNavigation.kt); the WebView hardened (no file or
 // content access, mixed content never, no form saving, debugging off, no JavaScript bridge); SSL errors
 // cancelled; the failure view shows a sanitised code, never the address; on close the cache, cookies, web
@@ -32,7 +32,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 
 /**
- * The Paystack checkout, shown inside the app.
+ * The gateway's checkout (Paystack, or Monnify since PAY-2), shown inside the app.
  *
  * **This sheet has no authority over a payment.** It is a viewport onto a page
  * Paystack serves, and nothing more. It does not read the page, does not
@@ -243,7 +243,7 @@ object CheckoutSheet {
 
         val safe = checkoutToOpen(url)
         if (safe == null) {
-            // Not Paystack's https checkout: nothing is loaded, and the address is not shown.
+            // Not an approved https checkout (checkoutToOpen): nothing is loaded, and the address is not shown.
             failureTitle.text = activity.getString(R.string.checkout_not_paystack)
             failureReason.text = ""
             retry.visibility = View.GONE

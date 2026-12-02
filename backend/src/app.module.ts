@@ -13,6 +13,11 @@ import { LockService } from './lock/lock.service';
 import { HttpPaystackGateway, PaystackGateway } from './paystack/paystack.gateway';
 import { PaystackController } from './paystack/paystack.controller';
 import { assertNotLiveKey } from './paystack/verdicts';
+import { GatewayRegistry } from './gateways/payment-gateway';
+import { assertPaymentConfig } from './gateways/payment-config';
+import { MonnifyGateway } from './monnify/monnify.gateway';
+import { MonnifyController } from './monnify/monnify.controller';
+import { PublicThrottle } from './monnify/public-throttle';
 import { PaymentsController } from './payments/payments.controller';
 import { PaymentsService } from './payments/payments.service';
 import { SettlementService } from './payments/settlement.service';
@@ -33,6 +38,7 @@ import { ReportsService } from './reports/reports.service';
     ConfigController,
     UsersController,
     PaymentsController,
+    MonnifyController,
     PaystackController,
     TicketsController,
     ScansController,
@@ -51,6 +57,17 @@ import { ReportsService } from './reports/reports.service';
         return new HttpPaystackGateway();
       },
     },
+    // PAY-2: an invalid PAYMENT_PROVIDER, a non-sandbox Monnify key, or
+    // monnify without its keys stops the app from starting.
+    {
+      provide: MonnifyGateway,
+      useFactory: () => {
+        assertPaymentConfig(process.env);
+        return new MonnifyGateway();
+      },
+    },
+    GatewayRegistry,
+    PublicThrottle,
     SettlementService,
     PaymentsService,
     ReconciliationService,

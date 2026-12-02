@@ -6,7 +6,8 @@ import { lagosTime, type Settings } from '@/lib/config-types';
 import { Card, Feedback, Field, SubmitButton } from './form-bits';
 
 /**
- * Site name, the two ticket lines, the payment window; Paystack mode read-only.
+ * Site name, the two ticket lines, the payment window; the card gateway,
+ * Paystack mode and Monnify mode read-only (PAY-2).
  * Adapted from eparking admin/app/(portal)/settings/site-config-form.tsx
  * (359c0c1): qrpark's settings only (no buffer, debounce, passes or overrides).
  */
@@ -40,6 +41,20 @@ export function SettingsForm({ settings }: { settings: Settings }) {
             defaultValue={settings.paystackMode}
             disabled
             hint="Read-only: set by the backend's environment. Test keys only until go-live is approved."
+          />
+          <Field
+            label="Card gateway for new payments"
+            name="paymentProviderDisplay"
+            defaultValue={settings.paymentProvider === 'monnify' ? 'Monnify' : 'Paystack'}
+            disabled
+            hint="Read-only: set by the backend's environment (PAYMENT_PROVIDER). Each payment stays with the gateway it started on."
+          />
+          <Field
+            label="Monnify mode"
+            name="monnifyModeDisplay"
+            defaultValue={settings.monnifyMode}
+            disabled
+            hint="Read-only: set by the backend's environment. Sandbox keys only until go-live is approved."
           />
         </div>
       </Card>

@@ -33,9 +33,10 @@ export class PaystackController {
     if (!data || typeof reference !== 'string') return { received: true };
 
     if (event?.event === 'charge.success') {
-      await this.settlement.settleSuccess(reference, data, 'webhook');
+      // PAY-2: a Paystack answer settles only a payment started with Paystack.
+      await this.settlement.settleSuccess(reference, data, 'webhook', 'PAYSTACK');
     } else if (event?.event === 'charge.failed') {
-      await this.settlement.markFailed(reference, data);
+      await this.settlement.markFailed(reference, data, 'PAYSTACK');
     }
     // 200 once the signature checks out, whatever happened, so Paystack stops
     // retrying. An unknown reference changes nothing.

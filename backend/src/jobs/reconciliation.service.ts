@@ -3,7 +3,7 @@ import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { SettlementService } from '../payments/settlement.service';
-import { LATE_CHECK_MINUTES } from './verify-schedule';
+import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from './verify-schedule';
 
 /**
  * Two background jobs, both of which change a payment ONLY from Paystack's
@@ -111,6 +111,22 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * PAY-2: a verify as soon as possible, for one of our payments that a
+   * public route (Monnify's return page or webhook) has just mentioned. Queued
+   * at once under the same job id as any other immediate verify of it, so a
+   * queued one is never doubled; with the queue off (tests, scripts) it runs
+   * the same verifyOne directly. The caller has already de-duplicated it.
+   */
+  async verifySoon(reference: string): Promise<void> {
+    if (this.queue) return this.scheduleVerify(reference, 0);
+    try {
+      await this.verifyOne(reference);
+    } catch (error) {
+      this.logger.error(`Could not verify ${reference}: ${(error as Error).name}`);
+    }
+  }
+
+  /**
    * One delayed check. PENDING: as before. A CARD payment that ended
    * ABANDONED or FAILED within LATE_CHECK_MINUTES (for example cancelled at
    * the booth before this check fired): asked again (T8).
@@ -144,11 +160,14 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     }
 
     // T8: CARD payments that ended ABANDONED or FAILED within LATE_CHECK_MINUTES
-    // (verifyEnded re-checks the time on the database clock).
+    // (verifyEnded re-checks the time on the database clock). PAY-2: a Monnify
+    // one also until MONNIFY_LATE_UNTIL_MINUTES after it was created (its
+    // checkout lives 40 minutes).
     const ended = await this.prisma.$queryRaw<Array<{ reference: string }>>`
       SELECT reference FROM payment
        WHERE site_id = ${siteId}::uuid AND method = 'CARD' AND status IN ('ABANDONED', 'FAILED')
-         AND updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
+         AND (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
+              OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int)))
        ORDER BY updated_at ASC
        LIMIT 200`;
     for (const { reference } of ended) {

@@ -1,10 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { PaymentProvider, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
-import { PaystackGateway } from '../paystack/paystack.gateway';
+import { GatewayRegistry } from '../gateways/payment-gateway';
 import { amountMatches, paystackPaidAt, windowExpired } from '../paystack/verdicts';
-import { LATE_CHECK_MINUTES } from '../jobs/verify-schedule';
+import { monnifyPaid, monnifyStorable } from '../monnify/verdicts';
+import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from '../jobs/verify-schedule';
 
 /**
  * Everything that moves a CARD payment out of PENDING, and the only place a
@@ -19,9 +20,14 @@ import { LATE_CHECK_MINUTES } from '../jobs/verify-schedule';
  *
  * Log lines carry the reference and a reason only: never the payload, card
  * data, the checkout link, the access code or a token.
+ *
+ * PAY-2: every answer comes from the payment's OWN gateway (payment.provider,
+ * through GatewayRegistry.forPayment), never from the current setting. An
+ * answer from one gateway never settles a payment of the other; a gateway
+ * whose keys are missing leaves its payments PENDING, never PAID.
  */
 
-export type SettleResult = 'settled' | 'duplicate' | 'already' | 'unknown-reference' | 'amount-mismatch';
+export type SettleResult = 'settled' | 'duplicate' | 'already' | 'unknown-reference' | 'amount-mismatch' | 'wrong-provider';
 
 /** What is kept of Paystack's payload. The reusable card authorization code is dropped. */
 function storable(payload: Record<string, unknown>): Prisma.InputJsonValue {
@@ -38,8 +44,15 @@ export class SettlementService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly site: SiteService,
-    private readonly gateway: PaystackGateway,
+    private readonly gateways: GatewayRegistry,
   ) {}
+
+  /** The gateway's answer as stored on the payment: each provider into its own columns. */
+  private answerColumns(provider: PaymentProvider, data: Record<string, unknown>) {
+    return provider === 'MONNIFY'
+      ? { gatewayEvent: monnifyStorable(data) as Prisma.InputJsonValue }
+      : { paystackPaidAt: paystackPaidAt(data), paystackEvent: storable(data) };
+  }
 
   /**
    * Paystack says the charge succeeded. Idempotent, keyed on our reference.
@@ -58,7 +71,12 @@ export class SettlementService {
    *   payment was ABANDONED    accepted (Paystack is the authority);
    *   or FAILED                WARN LATE_SUCCESS
    */
-  async settleSuccess(reference: string, data: Record<string, unknown>, source: 'webhook' | 'verify'): Promise<SettleResult> {
+  async settleSuccess(
+    reference: string,
+    data: Record<string, unknown>,
+    source: 'webhook' | 'verify',
+    provider: PaymentProvider = 'PAYSTACK',
+  ): Promise<SettleResult> {
     const siteId = await this.site.getId();
     return this.prisma.$transaction(
       async (tx) => {
@@ -76,10 +94,16 @@ export class SettlementService {
 
         const payment = await tx.payment.findUniqueOrThrow({ where: { id: found.id } });
         if (payment.method !== 'CARD') return 'already';
-        if (!amountMatches(payment, data)) {
+        // PAY-2: only the payment's own gateway may settle it.
+        if (payment.provider !== provider) {
+          this.logger.error(`WRONG_PROVIDER for ${reference} via ${source}: an answer from ${provider} for a ${payment.provider} payment. Ignored.`);
+          return 'wrong-provider';
+        }
+        const confirmed = provider === 'MONNIFY' ? monnifyPaid(payment, data) : amountMatches(payment, data);
+        if (!confirmed) {
           this.logger.error(
-            `AMOUNT_MISMATCH for ${reference} via ${source}: Paystack's amount or currency is not ` +
-              `${payment.amountKobo} kobo NGN. Not settled; the ticket is not paid.`,
+            `AMOUNT_MISMATCH for ${reference} via ${source}: ${provider}'s amount, currency, status or reference is not ` +
+              `${payment.amountKobo} kobo NGN PAID. Not settled; the ticket is not paid.`,
           );
           return 'amount-mismatch';
         }
@@ -87,7 +111,7 @@ export class SettlementService {
         if (ticket.payment_status === 'PAID') {
           await tx.payment.update({
             where: { id: payment.id },
-            data: { status: 'DUPLICATE', paystackPaidAt: paystackPaidAt(data), paystackEvent: storable(data) },
+            data: { status: 'DUPLICATE', ...this.answerColumns(provider, data) },
           });
           this.logger.error(
             `DOUBLE_PAYMENT for ${reference} via ${source}: Paystack confirmed a payment for ticket ` +
@@ -98,7 +122,7 @@ export class SettlementService {
 
         await tx.payment.update({
           where: { id: payment.id },
-          data: { status: 'SUCCESS', paidAt: ticket.db_now, paystackPaidAt: paystackPaidAt(data), paystackEvent: storable(data) },
+          data: { status: 'SUCCESS', paidAt: ticket.db_now, ...this.answerColumns(provider, data) },
         });
         await tx.ticket.update({
           where: { id: found.ticketId },
@@ -121,15 +145,30 @@ export class SettlementService {
     );
   }
 
-  /** Paystack says the charge failed. Only a PENDING payment moves; SUCCESS is final. */
-  async markFailed(reference: string, data: Record<string, unknown>): Promise<boolean> {
+  /** The payment's gateway says the charge failed. Only a PENDING payment of THAT gateway moves; SUCCESS is final. */
+  async markFailed(reference: string, data: Record<string, unknown>, provider: PaymentProvider = 'PAYSTACK'): Promise<boolean> {
     const siteId = await this.site.getId();
+    const stored = provider === 'MONNIFY' ? { gatewayEvent: monnifyStorable(data) as Prisma.InputJsonValue } : { paystackEvent: storable(data) };
     const { count } = await this.prisma.payment.updateMany({
-      where: { siteId, reference, status: 'PENDING' },
-      data: { status: 'FAILED', paystackEvent: storable(data) },
+      where: { siteId, reference, status: 'PENDING', provider },
+      data: { status: 'FAILED', ...stored },
     });
-    if (count === 1) this.logger.log(`Payment ${reference} FAILED (Paystack)`);
+    if (count === 1) this.logger.log(`Payment ${reference} FAILED (${provider})`);
     return count === 1;
+  }
+
+  /** The payment's own gateway, or null (logged ERROR) when its keys are not configured: then nothing changes. */
+  private gatewayOf(payment: { provider: PaymentProvider | null; reference: string }) {
+    if (payment.provider === null) return null;
+    const gateway = this.gateways.forPayment(payment);
+    if (!gateway.isConfigured()) {
+      this.logger.error(
+        `PROVIDER_NOT_CONFIGURED for ${payment.reference}: it was started with ${payment.provider}, whose keys are not ` +
+          'set. It stays as it is until they are; it is never marked paid without its own gateway.',
+      );
+      return null;
+    }
+    return gateway;
   }
 
   /**
@@ -147,19 +186,21 @@ export class SettlementService {
     const payment = await this.prisma.payment.findFirst({ where: { siteId, reference } });
     if (!payment || payment.status !== 'PENDING') return;
 
-    const answer = await this.gateway.verify(reference);
+    const gateway = this.gatewayOf(payment);
+    if (!gateway) return;
+    const answer = await gateway.verify(reference);
     if (answer.kind === 'success' && answer.data) {
-      await this.settleSuccess(reference, answer.data, 'verify');
+      await this.settleSuccess(reference, answer.data, 'verify', gateway.provider);
       return;
     }
     if (answer.kind === 'failed') {
-      await this.markFailed(reference, answer.data ?? {});
+      await this.markFailed(reference, answer.data ?? {}, gateway.provider);
       return;
     }
     if (answer.kind === 'unknown') return;
 
     if (answer.kind === 'not_found' && payment.authorizationUrl === null) {
-      await this.abandon(payment.id, reference, 'Paystack has no such transaction');
+      await this.abandon(payment.id, reference, `${gateway.provider} has no such transaction`);
       return;
     }
 
@@ -182,16 +223,23 @@ export class SettlementService {
    */
   async verifyEnded(reference: string): Promise<void> {
     const siteId = await this.site.getId();
-    const [found] = await this.prisma.$queryRaw<Array<{ recent: boolean }>>`
-      SELECT updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int) AS recent
+    // PAY-2 (condition B): a Monnify checkout lives 40 minutes, longer than a
+    // short window plus LATE_CHECK_MINUTES, so a Monnify payment is also
+    // late-checked until MONNIFY_LATE_UNTIL_MINUTES after it was created.
+    const [found] = await this.prisma.$queryRaw<Array<{ recent: boolean; provider: PaymentProvider | null }>>`
+      SELECT (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
+              OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int))) AS recent,
+             provider
         FROM payment
        WHERE site_id = ${siteId}::uuid AND reference = ${reference}
          AND method = 'CARD' AND status IN ('ABANDONED', 'FAILED')`;
     if (!found || !found.recent) return;
 
-    const answer = await this.gateway.verify(reference);
+    const gateway = this.gatewayOf({ provider: found.provider, reference });
+    if (!gateway) return;
+    const answer = await gateway.verify(reference);
     if (answer.kind === 'success' && answer.data) {
-      await this.settleSuccess(reference, answer.data, 'verify');
+      await this.settleSuccess(reference, answer.data, 'verify', gateway.provider);
     }
   }
 

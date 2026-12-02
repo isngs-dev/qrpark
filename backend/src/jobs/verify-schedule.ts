@@ -23,6 +23,15 @@ export const CHECKOUT_VERIFY_DELAYS_MS = [20_000, 45_000, 90_000, 150_000, 240_0
  */
 export const LATE_CHECK_MINUTES = 30;
 
+/**
+ * PAY-2 (condition B): Monnify's checkout lives 40 minutes (its "Checkout API"
+ * page), longer than a short payment window plus LATE_CHECK_MINUTES. So an
+ * ended MONNIFY payment is also late-checked until this long after it was
+ * CREATED, whatever its window: a customer who pays at minute 35 of a
+ * 1-minute window is still seen. Paystack is unchanged.
+ */
+export const MONNIFY_LATE_UNTIL_MINUTES = 45;
+
 /** When Paystack did not answer the start: ask within seconds first. */
 export const UNKNOWN_START_VERIFY_MS = 3_000;
 

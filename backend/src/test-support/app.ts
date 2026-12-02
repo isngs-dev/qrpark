@@ -6,6 +6,7 @@ import { PrismaClient, type UserRole } from '@prisma/client';
 import * as argon2 from 'argon2';
 import { requireDatabase, uniqueCode } from './db';
 import { installFakePaystack, type FakePaystack } from './paystack';
+import { installFakeMonnify, type FakeMonnify } from './monnify';
 
 /**
  * Boots the real application over HTTP against a freshly created site.
@@ -40,6 +41,8 @@ export interface TestApp {
   exitGateId: string;
   users: { admin: TestUser; entry: TestUser; booth: TestUser; exit: TestUser };
   paystack: FakePaystack;
+  /** PAY-2: Monnify is ALWAYS the fake too. */
+  monnify: FakeMonnify;
   /** Every log line the app wrote, when booted with captureLogs. */
   logs: string[];
   /** A valid access token for this user at its CURRENT token_version. */
@@ -115,9 +118,11 @@ export async function bootTestApp(options: { captureLogs?: boolean } = {}): Prom
   });
   let jwt: JwtService;
   let paystack: FakePaystack;
+  let monnify: FakeMonnify;
   try {
     jwt = app.get(JwtService);
     paystack = installFakePaystack(app);
+    monnify = installFakeMonnify(app);
     configureApp(app);
     await app.listen(0);
   } catch (error) {
@@ -139,6 +144,7 @@ export async function bootTestApp(options: { captureLogs?: boolean } = {}): Prom
     exitGateId: exitGate.id,
     users,
     paystack,
+    monnify,
     logs,
     async accessToken(userId) {
       const user = await prisma.appUser.findUniqueOrThrow({ where: { id: userId } });

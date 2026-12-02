@@ -15,7 +15,7 @@ import { Icon } from './icons';
  *
  *   good     it worked, it is live, the money arrived
  *   bad      it failed, it was refused, it was switched off
- *   pending  nobody knows yet - in flight, not started, awaiting Paystack
+ *   pending  nobody knows yet - in flight, not started, awaiting the card gateway
  *
  * **These are never chart colours and chart colours are never these.** Parking
  * blue and pass orange identify a data series; they say nothing about whether

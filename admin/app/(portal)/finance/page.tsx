@@ -1,6 +1,6 @@
 import { lagosTime, naira } from '@/lib/config-types';
 import { getFinance, todayFor } from '@/lib/reports';
-import { csvHref, dayLabel, rangeLabel, type Split } from '@/lib/reports-types';
+import { csvHref, dayLabel, gatewayName, rangeLabel, type Split } from '@/lib/reports-types';
 import { barWidths, shareLabels } from '@/lib/shares';
 import { RangeChips, RangeFields, Refused, ReportFrame, ShowButton } from '../report-frame';
 import { Bar, CashCardTiles, CategoryBars, ChartDefs, ColumnChart, KpiRow, Panel, type Column } from '../charts';
@@ -142,13 +142,13 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
         </div>
       </details>
 
-      <Block title="Duplicate card payments: not revenue" aside="Paystack took the money for a ticket already paid: refund it in the Paystack dashboard">
+      <Block title="Duplicate card payments: not revenue" aside="The card gateway took the money for a ticket already paid: refund it in that gateway's dashboard (Paystack or Monnify)">
         {r.duplicates.length === 0 ? <Empty>None in the range.</Empty> : (
           <TableWrap>
-            <thead><tr><Th>Paystack paid</Th><Th>Ticket</Th><Th align="right">Amount</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th></tr></thead>
+            <thead><tr><Th>Gateway paid</Th><Th>Gateway</Th><Th>Ticket</Th><Th align="right">Amount</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th></tr></thead>
             <tbody>
               {r.duplicates.map((d) => (
-                <Tr key={d.reference}><Td>{lagosTime(d.paystackPaidAt)}</Td><Td variant="mono">{d.ticketNumber}</Td><Td variant="amount">{naira(d.amountKobo)}</Td><Td>{d.booth?.name}</Td><Td>{d.operator?.label}</Td><Td variant="mono">{d.reference}</Td></Tr>
+                <Tr key={d.reference}><Td>{lagosTime(d.paystackPaidAt)}</Td><Td>{gatewayName(d.provider)}</Td><Td variant="mono">{d.ticketNumber}</Td><Td variant="amount">{naira(d.amountKobo)}</Td><Td>{d.booth?.name}</Td><Td>{d.operator?.label}</Td><Td variant="mono">{d.reference}</Td></Tr>
               ))}
             </tbody>
           </TableWrap>
@@ -161,7 +161,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
             <thead><tr><Th>Cancelled</Th><Th>Ticket</Th><Th align="right">Amount</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th><Th>How</Th></tr></thead>
             <tbody>
               {r.cancelled.map((c) => (
-                <Tr key={c.reference}><Td>{lagosTime(c.cancelledAt)}</Td><Td variant="mono">{c.ticketNumber}</Td><Td variant="amount">{naira(c.amountKobo)}</Td><Td>{c.booth?.name}</Td><Td>{c.operator?.label}</Td><Td variant="mono">{c.reference}</Td><Td>{c.forced ? 'Forced: Paystack could not be reached' : 'Cancelled at the booth'}</Td></Tr>
+                <Tr key={c.reference}><Td>{lagosTime(c.cancelledAt)}</Td><Td variant="mono">{c.ticketNumber}</Td><Td variant="amount">{naira(c.amountKobo)}</Td><Td>{c.booth?.name}</Td><Td>{c.operator?.label}</Td><Td variant="mono">{c.reference}</Td><Td>{c.forced ? `Forced: ${gatewayName(c.provider)} could not be reached` : 'Cancelled at the booth'}</Td></Tr>
               ))}
             </tbody>
           </TableWrap>

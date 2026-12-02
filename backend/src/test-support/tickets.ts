@@ -83,9 +83,9 @@ export async function makeTicket(
 export async function payRaw(t: TestApp, ticket: { id: string; feeKobo: number }, method: 'CASH' | 'CARD') {
   const rows = await t.prisma.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO payment (id, site_id, ticket_id, method, reference, idempotency_key, operator_id, gate_id, device_ref,
-       amount_kobo, status, paid_at, paystack_event, updated_at)
+       amount_kobo, status, paid_at, paystack_event, updated_at, provider)
      VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::payment_method, $4, $5, $6::uuid, $7::uuid, 'test-booth-device',
-       $8::int, 'SUCCESS', now(), CASE WHEN $3 = 'CARD' THEN '{"reference":"x"}'::jsonb END, now())
+       $8::int, 'SUCCESS', now(), CASE WHEN $3 = 'CARD' THEN '{"reference":"x"}'::jsonb END, now(), CASE WHEN $3 = 'CARD' THEN 'PAYSTACK'::payment_provider END)
      RETURNING id::text`,
     t.siteId,
     ticket.id,

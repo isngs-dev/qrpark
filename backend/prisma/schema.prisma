@@ -56,6 +56,15 @@ enum PaymentMethod {
   @@map("payment_method")
 }
 
+// PAY-2: the card gateway a payment was started with. Set once, for CARD
+// payments only; the payment is always confirmed through it.
+enum PaymentProvider {
+  PAYSTACK
+  MONNIFY
+
+  @@map("payment_provider")
+}
+
 enum PaymentStatus {
   PENDING
   SUCCESS // card: Paystack confirmed; cash: recorded at the booth
@@ -360,6 +369,14 @@ model Payment {
 
   // Card only: the last verified Paystack payload (authorization_code removed).
   paystackEvent Json? @map("paystack_event")
+
+  // PAY-2. Card only: the gateway this payment was started with, set once and
+  // never changed (payment_guard); NULL for cash.
+  provider PaymentProvider?
+  // Monnify only: its transactionReference (set once) and its last verified
+  // answer, allow-listed fields only (no card details).
+  gatewayReference String? @map("gateway_reference")
+  gatewayEvent     Json?   @map("gateway_event")
 
   // Backend time when SUCCESS was recorded. Set if and only if SUCCESS.
   paidAt DateTime? @map("paid_at") @db.Timestamptz(6)

@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { lagosDay, lagosTime, naira } from '@/lib/config-types';
 import { getTransaction } from '@/lib/reports';
-import { METHOD_LABELS, STATE_LABELS, dayLabel } from '@/lib/reports-types';
+import { METHOD_LABELS, STATE_LABELS, dayLabel, gatewayName } from '@/lib/reports-types';
 import { Refused, ReportFrame } from '../../report-frame';
 import { Block, Empty, Pill, TableWrap, Td, Th, Tr } from '../../ui';
 
@@ -9,7 +9,8 @@ export const metadata = { title: 'Ticket · QR Parking Admin' };
 
 /**
  * One ticket's story (Sprint 5c): every payment attempt with our payment
- * reference (to find it in the Paystack dashboard), every scan and reprint.
+ * reference (to find it in the card gateway's dashboard: Paystack or Monnify,
+ * shown per card payment), every scan and reprint.
  * Read-only. Every value is the backend's.
  */
 export default async function TicketPage({ params }: { params: Promise<{ id: string }> }) {
@@ -50,11 +51,14 @@ export default async function TicketPage({ params }: { params: Promise<{ id: str
               {payments.map((p) => (
                 <Tr key={p.id}>
                   <Td>{lagosTime(p.createdAt)}</Td>
-                  <Td>{METHOD_LABELS[p.method]}</Td>
+                  <Td>
+                    {METHOD_LABELS[p.method]}
+                    {p.provider ? <span className="block text-xs text-ink-soft">{gatewayName(p.provider)}</span> : null}
+                  </Td>
                   <Td>
                     {p.status}
                     {p.paidAt ? <span className="block text-xs text-ink-soft">paid {lagosTime(p.paidAt)}</span> : null}
-                    {p.cancelledAt ? <span className="block text-xs text-ink-soft">cancelled {lagosTime(p.cancelledAt)}{p.forced ? ' (forced: Paystack could not be reached)' : ''}</span> : null}
+                    {p.cancelledAt ? <span className="block text-xs text-ink-soft">cancelled {lagosTime(p.cancelledAt)}{p.forced ? ` (forced: ${gatewayName(p.provider)} could not be reached)` : ''}</span> : null}
                   </Td>
                   <Td variant="amount">{naira(p.amountKobo)}</Td>
                   <Td>{p.booth?.name}</Td>
