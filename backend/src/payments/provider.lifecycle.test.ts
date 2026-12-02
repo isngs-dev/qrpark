@@ -143,6 +143,28 @@ test('an amount below or above ours is never PAID', async () => {
   }
 });
 
+test('DOUBLE_PAYMENT names the payment\'s own gateway: a Monnify duplicate says Monnify, a Paystack one Paystack', async () => {
+  for (const provider of ['monnify', 'paystack'] as const) {
+    const { ticket, payment } = await startWith(provider);
+    await t.prisma.payment.update({ where: { id: payment.id }, data: { status: 'ABANDONED' } });
+    const cash = await as(t, t.users.booth.id, 'POST', '/payments/cash', { ticketId: ticket.id, idempotencyKey: newKey() });
+    assert.equal(cash.status, 201, `${provider}: cash ${JSON.stringify(cash.body)}`);
+    if (provider === 'monnify') {
+      // Monnify's verify answer for the ended payment, applied as a late check applies it.
+      const answer = monnifyAnswer(payment.reference, payment.amountKobo);
+      assert.equal(await settlement.settleSuccess(payment.reference, answer.data!, 'verify', 'MONNIFY'), 'duplicate');
+    } else {
+      assert.equal((await postWebhook(t.url, { event: 'charge.success', data: successData(payment) })).status, 200);
+    }
+    assert.equal((await rows(payment.id, ticket.id)).payment.status, 'DUPLICATE', provider);
+    const line = t.logs.find((l) => l.includes('DOUBLE_PAYMENT') && l.includes(payment.reference));
+    assert.ok(line, `${provider}: no DOUBLE_PAYMENT line`);
+    const [own, other] = provider === 'monnify' ? ['Monnify', 'Paystack'] : ['Paystack', 'Monnify'];
+    assert.ok(line.includes(`${own} confirmed`) && line.includes(`the ${own} dashboard`), `${provider}: the line does not name ${own}`);
+    assert.ok(!line.includes(other), `${provider}: the line names ${other}`);
+  }
+});
+
 test('PENDING, FAILED, REVERSED, EXPIRED, PARTIALLY_PAID and OVERPAID are never PAID', async () => {
   for (const paymentStatus of ['PENDING', 'FAILED', 'REVERSED', 'EXPIRED', 'PARTIALLY_PAID', 'OVERPAID']) {
     const { ticket, payment } = await startWith('monnify');

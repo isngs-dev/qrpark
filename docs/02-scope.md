@@ -12,8 +12,9 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
   (UNPAID), print the QR ticket (Android print), recent list, lookup by number,
   reprint, check.
 - Booth: scan (camera or built-in scanner) or look up by number, check, then
-  take payment: **cash** (one confirmation button) or **card** (Paystack
-  checkout, PAID only when Paystack confirms).
+  take payment: **cash** (one confirmation button) or **card** (the server's
+  gateway checkout, Paystack or Monnify; PAID only when that gateway
+  confirms).
 - Exit: scan, validate once (PAID only), big clear result including "Payment
   required"; check.
 - Works on Android 10+ (tested on the emulator); built so the Paystack Terminal
@@ -23,13 +24,17 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
   prints on the Nexgo printer and tickets can be scanned with the Nexgo
   scanner (CameraX stays the fallback), chosen at run time by capability.
   Only the SDK's printer and scanner parts; no card reading (card payment
-  stays the Paystack checkout); the SDK is never committed; the standard APK
-  holds no vendor classes (CLAUDE.md, Devices).
+  stays the server's gateway checkout (Paystack or Monnify)); the SDK is
+  never committed; the standard APK holds no vendor classes (CLAUDE.md,
+  Devices).
 - **Paystack's Morefun debug terminal** (job MORE-1, 2026-11-30): for
   Paystack's test call, the ticket prints on the terminal's YSDK printer
-  (PAD mode only); scanning is CameraX; card payment stays the Paystack
-  checkout. Chosen at run time by capability; the YSDK is never committed;
-  only the Morefun build contains Morefun classes (CLAUDE.md, Devices).
+  (PAD mode only); scanning is CameraX; card payment stays the server's
+  gateway checkout (Paystack or Monnify). Chosen at run time by capability;
+  the YSDK is never committed; only the Morefun build contains Morefun
+  classes (CLAUDE.md, Devices).
+- Printing on Moniepoint's P8 debug terminal through the Moniepoint POS app's
+  print broadcast (no Moniepoint SDK in the app); scanning there by camera.
 
 **Backend**
 - Auth and roles (ADMIN, ENTRY_OPERATOR, PAYMENT_OPERATOR, EXIT_OPERATOR);
@@ -39,7 +44,8 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
   by trailing characters; reprint.
 - Payments: cash confirmation at the booth; card with Paystack (initialize,
   signed webhook, verify fallback with delayed checks, background re-check,
-  idempotency, per-operator lock); database guards against double payment.
+  idempotency, per-operator lock); Monnify (sandbox) as a second gateway
+  behind PAYMENT_PROVIDER; database guards against double payment.
 - Atomic single-use exit validation requiring PAID; read-only check; scan log;
   audit log.
 
@@ -57,6 +63,7 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
 
 - Paystack Terminal (M960) card adapter and terminal scanning — after
   Paystack answers and approves (terminal printing is MORE-1).
+- Terminal card payment (Moniepoint PaaP, Way B) behind the terminal seam.
 - Excel and PDF report exports — TO CONFIRM with management (CSV in release 1).
 - Finer role permissions.
 - Production hosting move if required (the scope document suggests AWS).
@@ -66,17 +73,22 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
 - ANPR, plate numbers, vehicle registration; any customer data (name, phone)
 - Parking duration, time tracking, hourly or time-based fees
 - Ticket dispenser integration (operators hand tickets over); other printers
-  (beyond Android printing, the Nexgo printer on Nexgo devices and the Morefun
-  YSDK printer on Paystack's Morefun debug terminal)
-- Card reading on Nexgo devices (card payment stays the Paystack checkout;
-  in-person card payment is the M960's, Phase 2)
+  (beyond Android printing, the Nexgo printer on Nexgo devices, the Morefun
+  YSDK printer on Paystack's Morefun debug terminal and the Moniepoint POS
+  app's print broadcast (P8))
+- Card reading on Nexgo devices (card payment stays the server's gateway
+  checkout (Paystack or Monnify); in-person card payment is the M960's,
+  Phase 2)
 - Card reading, payment mode (workmode 1) and the YSDK scanner on the Morefun
-  terminal (card payment stays the Paystack checkout)
+  terminal (card payment stays the server's gateway checkout (Paystack or
+  Monnify))
+- Card payment (makePayment), POS transfers, NFC and terminal data on the
+  Moniepoint P8 (card payment stays the server's gateway checkout)
 - Barrier integration
 - Occupancy / slot management
 - Customer mobile app, customer accounts, SMS/email
 - Refunds, payment reversals, status corrections and supervisor overrides, in
-  the app and in the admin (card refunds in the Paystack dashboard only)
+  the app and in the admin (card refunds in the gateway's own dashboard only)
 - Offline validation and offline payment synchronisation
 - Device registry (decided 2026-11-07: devices are controlled through accounts
   only; the scope document lists one — TO CONFIRM with management)

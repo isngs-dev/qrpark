@@ -95,11 +95,12 @@ it.
 - **Payment status and validation status are separate** (`UNPAID`/`PAID` and
   `NOT_VALIDATED`/`VALIDATED`). The payment record stays after exit.
 - **THE TOP RULE: a ticket is accepted at exit only if it is PAID.** PAID is set
-  only by (a) Paystack's confirmation of a CARD payment (signed webhook or
-  verify call), or (b) a PAYMENT_OPERATOR confirming CASH at their in-service
-  booth. No other path sets PAID. The database backs it: a ticket can become
-  PAID only by pointing at a SUCCESS payment of its own, and VALIDATED
-  requires PAID.
+  only by (a) the gateway's confirmation of a CARD payment, from that
+  payment's own provider: Paystack's signed webhook or verify call, or
+  Monnify's verify call (a Monnify webhook only triggers a verify), or (b) a
+  PAYMENT_OPERATOR confirming CASH at their in-service booth. No other path
+  sets PAID. The database backs it: a ticket can become PAID only by pointing
+  at a SUCCESS payment of its own, and VALIDATED requires PAID.
 - **Exit validation is single use.** The first successful exit scan marks the
   ticket VALIDATED, atomically, in one conditional database update (only if
   PAID, not validated and not expired), on the database clock. Two exit
@@ -116,7 +117,7 @@ it.
   `now() < valid_until`). An unpaid or unvalidated ticket from an earlier day
   is refused: EXPIRED at exit, and the booth refuses to take payment for it.
   There is no validity-hours setting.
-- **A card payment Paystack confirms after the ticket has expired** is recorded
+- **A card payment the gateway confirms after the ticket has expired** is recorded
   (the money was taken); the ticket stays EXPIRED and a warning is logged.
   Nothing is refunded in the app.
 - **Lookup by ticket number:** customers quote the last characters of the
@@ -141,8 +142,10 @@ it.
 
 ### Money
 
-- **Cash and card.** Card is Paystack (checkout now; Paystack Terminal on the
-  M960 later). Cash is confirmed by the booth operator.
+- **Cash and card.** Card goes through one gateway chosen by the server
+  (PAYMENT_PROVIDER: Paystack, default, or Monnify; job PAY-2), checkout now; a
+  terminal card payment later. The customer never chooses. Cash is confirmed
+  by the booth operator.
 - **All amounts are integers in kobo.** Never floating point, anywhere.
 - **The backend sets every amount.** A flat price per vehicle category, set in
   the Admin Portal. No hourly billing, no duration, no discounts. The app shows
@@ -159,18 +162,24 @@ it.
 - **Cash cannot be verified by the system.** The controls are the record of
   every confirmation and the admin Finance page, where recorded cash is
   compared with the physical cash.
-- **Card:** the ticket becomes PAID only when Paystack confirms, as now.
-  **Verify every webhook signature** before acting on it. **Webhook handling is
-  idempotent**, keyed on our own payment reference. Verify fallback: delayed
-  checks inside the payment window, then a background sweep; a check changes a
-  payment only on Paystack's answer.
+- **Card:** the ticket becomes PAID only when the payment's own gateway
+  confirms. **Verify every webhook signature** before acting on it. **Webhook
+  handling is idempotent**, keyed on our own payment reference. Verify
+  fallback: delayed checks inside the payment window, then a background sweep;
+  a check changes a payment only on that gateway's answer.
+  - Monnify: PAID only when the query says PAID, the reference is ours,
+    amountPaid equals our amount exactly, and currency NGN; the direct
+    card-charge endpoint is never used.
+  - A Monnify payment is late-checked until at least 45 minutes after it was
+    created (its checkout lasts 40).
+  - A terminal's own result is never proof of payment.
 - **No double payment, in the database:** at most one SUCCESS payment per
   ticket; at most one PENDING payment per ticket; at most one PENDING payment
   per operator; the idempotency key unique on payments and on tickets. A Redis
   lock per operator covers starting a card payment (fail closed).
 - **No refunds, reversals or overrides** in release 1, neither in the app nor in
   the admin. Mistakes are handled off-system. Card refunds are done in the
-  Paystack dashboard.
+  gateway's own dashboard (Paystack's or Monnify's).
 
 ### Time
 
@@ -207,12 +216,13 @@ it.
   (Android 10+); the final device is the **Paystack Terminal (Morefun M960)**.
 - Payment, printing and scanning sit behind interfaces with adapters:
   - Payment: cash (confirmed by the booth, recorded by the backend); card by
-    Paystack checkout (now) or Paystack Terminal (later). Card is confirmed only
-    by the backend.
+    the server's gateway checkout, Paystack or Monnify (now), or a terminal
+    (later). Card is confirmed only by the backend.
   - Printer: Android printing (now, PDF preview on the emulator); the Nexgo
     printer on Nexgo devices; the Morefun YSDK printer on Paystack's Morefun
-    debug terminal (see below). No other printer or ticket dispenser is
-    integrated.
+    debug terminal (see below); the Moniepoint POS app's print broadcast on
+    Moniepoint's P8 debug terminal (see below). No other printer or ticket
+    dispenser is integrated.
   - Scanner: camera (CameraX + zxing), keyboard-wedge scanners, and the Nexgo
     scanner on Nexgo devices (CameraX stays the fallback there). A scan only
     fills the field; it never acts by itself. Staff tap to act.
@@ -226,7 +236,7 @@ it.
   - Only the printer and scanner parts of the Nexgo SDK are used. No card,
     PIN, EMV, key or system calls (install, reboot, clock, buttons, settings),
     no network or log-reading calls, and **no card-reading code**. Card
-    payment stays the Paystack checkout.
+    payment stays the server's gateway checkout (Paystack or Monnify).
   - The Nexgo SDK is **never committed**: it is referenced by a path in
     `local.properties` (git-ignored). A build without it must succeed; CI
     builds without it.
@@ -240,8 +250,8 @@ it.
   behind the existing printer seam, chosen at run time by capability (the
   service action `com.morefun.ysdk.service` resolves and login succeeds),
   never by model or package name. Scanning there is CameraX only. Card
-  payment stays the Paystack checkout; card payment on the terminal itself
-  stays later (open question below). Limits:
+  payment stays the server's gateway checkout (Paystack or Monnify); card
+  payment on the terminal itself stays later (open question below). Limits:
   - Only these YSDK parts: DeviceServiceEngine login (workmode 0, PAD mode,
     only; never payment mode), logout, getDevInfo, getMultipleAppPrinter;
     MultipleAppPrinter.printImage; OnPrintListener; PrinterConfig. Nothing
@@ -258,6 +268,30 @@ it.
     token. Not in release builds.
   - An APK built with the YSDK embeds it: kept private, shared only with
     Paystack for the test call, never published.
+- **Moniepoint's P8 debug terminal (decided 2026-12-02, job MONI-1).**
+  Moniepoint will test the app with us on a P8 debug terminal. On such a
+  terminal the app prints the ticket through the Moniepoint POS app's print
+  broadcast, behind the existing printer seam, chosen at run time by
+  capability (exactly one package answers the action
+  `com.teamapt.moniepointpos.ACTION_PRINT`), never by model or package name.
+  Scanning there is CameraX only. Card payment stays the server's gateway
+  checkout; the terminal's own card payment (makePayment), POS transfers, NFC
+  and terminal data are not used — a terminal's own result is never proof of
+  payment. Limits:
+  - **The moniepoint build contains no Moniepoint SDK code**: the SDK's
+    `initialize()` reads the terminal's data, the agent PIN included, into
+    the app's own storage. The app sends the print broadcast itself, in the
+    format of PaaP SDK 1.0.13 only, from one class
+    (`MoniepointPrintBroadcast`).
+  - The ticket is sent as ONE image (PNG, at the paper width); never as text.
+  - The print service reports no result: the screen says "Sent to the
+    printer…", never that it printed, and Print stays available.
+  - Only the moniepoint build may add `com.teamapt.moniepointpos.SHARE_DATA`;
+    every other build keeps INTERNET and CAMERA only. No APK may contain a
+    Moniepoint class. Cleartext stays off in every build (the APK guard
+    checks all of it).
+  - A debug-only line shows receivers and bytes, numbers only. Not in release
+    builds.
 - **Ticket branding:** the GSD logo on the left and the AIC logo on the right
   (copied from eparking); the brand line is the site's organisation name (else
   its display name) with the contact line beneath, both edited in the Admin
@@ -273,7 +307,8 @@ it.
   Portal. Environment variables are for infrastructure and secrets only.
 - Test environment on DigitalOcean (a single droplet). Production host is an open
   question.
-- Paystack **test keys only** until go-live is approved. Never commit a key.
+- Paystack test keys and Monnify sandbox keys (MK_TEST_, sandbox base URL)
+  only until go-live is approved. Never commit a key.
 
 ---
 
@@ -286,7 +321,7 @@ Same as eparking, so code and patterns can be reused:
 - Locks and jobs: Redis + BullMQ
 - Admin Portal: Next.js (React) + Tailwind
 - Android app: native Kotlin, XML views, Material 3, minSdk 29
-- Payments: Paystack (card); cash recorded by the backend
+- Payments: Paystack or Monnify (card, one chosen by the server); cash recorded by the backend
 - Packaging: Docker; CI: GitHub Actions
 
 Do not add a dependency without saying why the standard library or an existing
@@ -317,6 +352,9 @@ If a sprint needs one of these, stop and ask:
   receipt. Partly answered 2026-11-30: Paystack sent the Morefun YSDK;
   printing is to be proven on their debug terminal (MORE-1); scanning there
   uses CameraX.
+- Moniepoint P8: whether `SHARE_DATA` is granted (protection level unknown)
+  or Moniepoint's signing is needed; whether the POS app keeps 1.0.13's print
+  format; card payment on the P8 and how our server would confirm it.
 - Production hosting (the scope document suggests AWS; test runs on DigitalOcean, a single droplet)
 - Garki's real categories and prices (seed TEST VALUES until then)
 - The organisation name and contact text printed on the ticket

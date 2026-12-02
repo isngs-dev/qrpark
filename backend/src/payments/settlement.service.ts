@@ -65,7 +65,8 @@ export class SettlementService {
    *   ticket UNPAID            payment SUCCESS, ticket PAID through it
    *   ticket already PAID      payment DUPLICATE (Q1): Paystack's time and
    *                            payload kept, no paid_at, the ticket untouched,
-   *                            ERROR DOUBLE_PAYMENT (refund in Paystack)
+   *                            ERROR DOUBLE_PAYMENT (refund in that
+   *                            payment's own gateway, named in the line)
    *   ticket expired           SUCCESS and PAID all the same (Q2): it stays
    *                            EXPIRED at exit; WARN LATE_SUCCESS_EXPIRED
    *   payment was ABANDONED    accepted (Paystack is the authority);
@@ -113,9 +114,11 @@ export class SettlementService {
             where: { id: payment.id },
             data: { status: 'DUPLICATE', ...this.answerColumns(provider, data) },
           });
+          // Names the payment's own gateway: a Monnify duplicate is refunded in Monnify's dashboard.
+          const gateway = payment.provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
           this.logger.error(
-            `DOUBLE_PAYMENT for ${reference} via ${source}: Paystack confirmed a payment for ticket ` +
-              `${ticket.ticket_number}, which was already paid. Recorded as DUPLICATE; refund it in the Paystack dashboard.`,
+            `DOUBLE_PAYMENT for ${reference} via ${source}: ${gateway} confirmed a payment for ticket ` +
+              `${ticket.ticket_number}, which was already paid. Recorded as DUPLICATE; refund it in the ${gateway} dashboard.`,
           );
           return 'duplicate';
         }
