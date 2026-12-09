@@ -57,6 +57,20 @@ const ROUTES: Record<string, Access> = {
   // TRANSFER-1: payments needing attention, and the "handled off-system" mark.
   'GET /admin/payments/attention': ADMIN,
   'POST /admin/payments/:id/attention-handled': ADMIN,
+  // PASS-1: customer categories, receipts and passes, in the Admin Portal only.
+  'GET /admin/customer-categories': ADMIN,
+  'POST /admin/customer-categories': ADMIN,
+  'PATCH /admin/customer-categories/:id': ADMIN,
+  'POST /admin/pass-receipts': ADMIN,
+  'GET /admin/passes': ADMIN,
+  'POST /admin/passes': ADMIN,
+  'GET /admin/passes/:id': ADMIN,
+  'GET /admin/passes/:id/receipt': ADMIN,
+  'POST /admin/passes/:id/renewals': ADMIN,
+  'PATCH /admin/passes/:id/periods/:periodId': ADMIN,
+  'POST /admin/passes/:id/periods/:periodId/cash': ADMIN,
+  'POST /admin/passes/:id/cancel': ADMIN,
+  'POST /admin/passes/:id/sticker': ADMIN,
 
   'GET /categories': ENTRY,
   'POST /tickets': ENTRY,

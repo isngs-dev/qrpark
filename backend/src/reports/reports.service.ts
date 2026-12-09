@@ -394,10 +394,33 @@ export class ReportsService {
     };
   }
 
+  /**
+   * PASS-1: pass payments recorded as paid in the range (cash confirmed by an
+   * admin; card and transfer arrive with PASS-2), and the cash per admin, for
+   * comparing with the cash counted. Never mixed into the ticket figures.
+   */
+  private async passMoney(siteId: string, r: Range) {
+    const paid = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND p.pass_period_id IS NOT NULL AND ${inRange('p.paid_at', 2, 3)}`;
+    const rows = await this.prisma.$queryRawUnsafe<Array<any>>(
+      `SELECT p.method::text AS method, COUNT(*) AS n, SUM(p.amount_kobo) AS kobo FROM payment p WHERE ${paid} GROUP BY 1`,
+      siteId, r.from, r.to,
+    );
+    const byAdmin = await this.prisma.$queryRawUnsafe<Array<any>>(
+      `SELECT u.id::text AS u_id, u.name AS u_name, u.deleted_at AS u_del, COUNT(*) AS n, SUM(p.amount_kobo) AS kobo
+         FROM payment p JOIN app_user u ON u.id = p.operator_id WHERE ${paid} AND p.method = 'CASH' GROUP BY 1, 2, 3 ORDER BY 2`,
+      siteId, r.from, r.to,
+    );
+    return {
+      passes: ReportsService.money(rows),
+      passCashByAdmin: byAdmin.map((x) => ({ admin: person(x.u_id, x.u_name, x.u_del)!, cash: { count: n(x.n), kobo: n(x.kobo) } })),
+    };
+  }
+
   /** [analytics]: the Finance page's trend, hours, vehicle types, previous period and KPIs (UI-1); the Dashboard needs none. */
   async finance(r: Range, analytics = true) {
     const siteId = await this.site.getId();
-    const success = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND ${inRange('p.paid_at', 2, 3)}`;
+    // PASS-1: ticket revenue only; pass payments are summed separately (passes, combined).
+    const success = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND p.ticket_id IS NOT NULL AND ${inRange('p.paid_at', 2, 3)}`;
     const byDayRows = await this.prisma.$queryRawUnsafe<Array<any>>(
       `SELECT ${lagosDay('p.paid_at')} AS day, p.method::text AS method, COUNT(*) AS n, SUM(p.amount_kobo) AS kobo
          FROM payment p WHERE ${success} GROUP BY 1, 2 ORDER BY 1`,
@@ -431,7 +454,10 @@ export class ReportsService {
     }));
     const total = ReportsService.money(byDayRows);
     const { duplicates, cancelled } = await this.notRevenue(siteId, r);
-    const base = { ...r, total, byDay, byBooth, byOperator, duplicates, cancelled };
+    const { passes, passCashByAdmin } = await this.passMoney(siteId, r);
+    // PASS-1: tickets and passes side by side, and their sum (whole kobo).
+    const combined = { count: total.total.count + passes.total.count, kobo: total.total.kobo + passes.total.kobo };
+    const base = { ...r, total, byDay, byBooth, byOperator, duplicates, cancelled, passes, passCashByAdmin, combined };
     return analytics ? { ...base, ...(await this.analytics(siteId, r, total, byDay)) } : base;
   }
 
@@ -440,7 +466,8 @@ export class ReportsService {
    * days and hours. The trend's bucket is chosen from the range (bucketKind).
    */
   private async analytics(siteId: string, r: Range, total: { cash: Money; card: Money; transfer: Money; total: Money }, byDay: Array<{ day: string; cash: Money; card: Money; transfer: Money; total: Money }>) {
-    const success = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND ${inRange('p.paid_at', 2, 3)}`;
+    // PASS-1: ticket revenue only; pass payments are summed separately (passes, combined).
+    const success = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND p.ticket_id IS NOT NULL AND ${inRange('p.paid_at', 2, 3)}`;
     const kind = bucketKind(r);
     const trend = { bucket: kind, buckets: sumIntoBuckets(byDay, bucketsOf(r, kind)) };
 
@@ -536,7 +563,7 @@ export class ReportsService {
   async financeCsv(r: Range): Promise<CsvPlan> {
     const siteId = await this.site.getId();
     const params = [siteId, r.from, r.to];
-    const where = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND ${inRange('p.paid_at', 2, 3)}`;
+    const where = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND p.ticket_id IS NOT NULL AND ${inRange('p.paid_at', 2, 3)}`;
     const [{ total }] = await this.prisma.$queryRawUnsafe<Array<{ total: bigint }>>(`SELECT COUNT(*) AS total FROM payment p WHERE ${where}`, ...params);
     // DUPLICATE and cancelled card payments are few: read whole, written after the paid ones.
     const { duplicates, cancelled } = await this.notRevenue(siteId, r);

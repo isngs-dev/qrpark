@@ -34,6 +34,10 @@ RUN npx prisma generate
 COPY --from=build /app/dist ./dist
 # Tests and their helpers are compiled into dist too; they are not needed to run.
 RUN find dist \( -name '*.test.js' -o -name '*.test.js.map' \) -delete && rm -rf dist/test-support && chown -R node:node /app
+# PASS-1: the private receipts directory (RECEIPTS_DIR), owned by the app's user.
+# compose.prod.yml mounts the "receipts" volume here; a new volume takes this
+# owner and mode from the image. Never served by Caddy.
+RUN mkdir -p /data/receipts && chown node:node /data/receipts && chmod 700 /data/receipts
 # The image's own unprivileged user (uid 1000), never root.
 USER node
 EXPOSE 3000

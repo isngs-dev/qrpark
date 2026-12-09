@@ -3,7 +3,9 @@ import { PrismaClient } from '@prisma/client';
 import { AuditService } from './audit/audit.service';
 import { ConfigService } from './config/config.service';
 import { UsersService } from './users/users.service';
-import { TEST_ACCOUNTS, TEST_CATEGORIES, TEST_GATES, naira, testSiteProblem } from './seed-test-data.rules';
+import { TEST_ACCOUNTS, TEST_CATEGORIES, TEST_CUSTOMER_CATEGORIES, TEST_GATES, naira, testSiteProblem } from './seed-test-data.rules';
+import { PassesService } from './passes/passes.service';
+import { ReceiptStore } from './passes/receipt-store';
 import { assertSeedPassword } from './seed-passwords';
 
 /**
@@ -70,6 +72,7 @@ export async function seedTestData(options: {
   // The seed never resets a password, so the sign-in throttle is never asked to clear anything.
   const noThrottle = { clearUser: async () => undefined } as never;
   const users = new UsersService(prisma as never, siteStub, audit, noThrottle);
+  const passes = new PassesService(prisma as never, siteStub, audit, new ReceiptStore());
 
   const outcome: SeedOutcome = { created: [], kept: [] };
   const made = (what: string) => {
@@ -107,6 +110,18 @@ export async function seedTestData(options: {
     else {
       await config.createCategory(category, admin.id);
       made(`category ${category.code} ${naira(category.priceKobo)} - TEST VALUE`);
+    }
+  }
+
+  // ----------------------------------- PASS-1: customer categories for passes
+  for (const category of TEST_CUSTOMER_CATEGORIES) {
+    const existing = await prisma.customerCategory.findUnique({
+      where: { siteId_code: { siteId: site.id, code: category.code } },
+    });
+    if (existing) kept(`customer category ${category.code}`);
+    else {
+      await passes.createCustomerCategory(category as { code: string; name: string; allowedMonths: number[]; receiptRequired: boolean }, admin.id);
+      made(`customer category ${category.code} (${category.allowedMonths.join(', ')} months) - TEST VALUE`);
     }
   }
 

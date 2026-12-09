@@ -92,7 +92,32 @@ enum PaymentAttentionReason {
   REVERSED
   REJECTED
 
+  PASS_CANCELLED // PASS-1: Monnify confirmed a payment for a pass cancelled meanwhile; never PAID, never lost
   @@map("payment_attention_reason")
+}
+
+/// PASS-1: a pass period. PAID only through a SUCCESS payment of its own; IMPORTED only by the import (PASS-IMPORT).
+enum PassPeriodStatus {
+  UNPAID
+  PAID
+  IMPORTED
+
+  @@map("pass_period_status")
+}
+
+/// Why a pass token was issued. REPLACED is reserved; the database refuses it.
+enum PassTokenReason {
+  FIRST_PAYMENT
+  IMPORT
+  REPLACED
+
+  @@map("pass_token_reason")
+}
+
+enum StoredFileKind {
+  PASS_RECEIPT
+
+  @@map("stored_file_kind")
 }
 
 enum TicketPaymentStatus {
@@ -146,6 +171,17 @@ enum AuditAction {
   PAYMENT_CANCELLED // a PENDING card payment cancelled at the booth (POST /payments/:id/cancel)
   PAYMENT_ATTENTION_HANDLED // an admin marked a payment needing attention "handled off-system"
   LOGIN_THROTTLED // a sign-in block started (Hardening H1); the only action without an actor
+  // PASS-1 (0009)
+  CUSTOMER_CATEGORY_CREATED
+  CUSTOMER_CATEGORY_UPDATED
+  PASS_RECEIPT_UPLOADED
+  PASS_RECEIPT_VIEWED // every view of a receipt image
+  PASS_CREATED
+  PASS_AMOUNT_SET
+  PASS_RENEWAL_OPENED
+  PASS_CASH_CONFIRMED
+  PASS_STICKER_PRINTED
+  PASS_CANCELLED
 
   @@map("audit_action")
 }
@@ -168,6 +204,12 @@ model Site {
   scanEvents ScanEvent[]
   auditLogs  AuditLog[]
 
+  customerCategories CustomerCategory[]
+  storedFiles        StoredFile[]
+  passes             Pass[]
+  passPeriods        PassPeriod[]
+  passTokens         PassToken[]
+
   @@map("site")
 }
 
@@ -189,6 +231,9 @@ model SiteSetting {
   // Printed on the ticket: the brand line, and the line beneath it.
   receiptOrgName     String? @map("receipt_org_name")
   receiptContactLine String? @map("receipt_contact_line")
+
+  // PASS-1: the lowest amount an admin may type for a pass period, in kobo. NULL = off (the default).
+  passMinAmountKobo Int? @map("pass_min_amount_kobo")
 
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -261,6 +306,12 @@ model AppUser {
   scanEvents       ScanEvent[]
   auditLogs        AuditLog[]
 
+  filesUploaded    StoredFile[] @relation("StoredFileUploadedBy")
+  passesCreated    Pass[]       @relation("PassCreatedBy")
+  passesCancelled  Pass[]       @relation("PassCancelledBy")
+  periodsCreated   PassPeriod[] @relation("PassPeriodCreatedBy")
+  tokensRevoked    PassToken[]  @relation("PassTokenRevokedBy")
+
   @@index([siteId, username])
   @@map("app_user")
 }
@@ -285,9 +336,146 @@ model VehicleCategory {
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   tickets Ticket[]
+  passes  Pass[]
 
   @@unique([siteId, code])
   @@map("vehicle_category")
+}
+
+// ---------------------------------------------------------------- PASS-1 (0009)
+// The rules (one pass per plate, no QR until paid, dates set by the database,
+// the amount freeze, cancel only before any payment) are triggers, checks and
+// partial indexes in migrations/0009_passes; docs/schema.md lists them.
+
+/// Shop owner, taxi driver, regular user: configurable in the Admin Portal.
+model CustomerCategory {
+  id     String @id @default(uuid()) @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+
+  code            String
+  name            String
+  allowedMonths   Int[]   @map("allowed_months") // calendar months the admin may choose
+  receiptRequired Boolean @default(false) @map("receipt_required")
+  isActive        Boolean @default(true) @map("is_active")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  passes Pass[]
+
+  @@unique([siteId, code])
+  @@map("customer_category")
+}
+
+/// A receipt image's metadata. The bytes are on a private volume, named by id.
+model StoredFile {
+  id     String @id @default(uuid()) @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+
+  kind        StoredFileKind
+  contentType String         @map("content_type")
+  sizeBytes   Int            @map("size_bytes")
+  sha256      String
+
+  uploadedById String   @map("uploaded_by") @db.Uuid
+  uploadedBy   AppUser  @relation("StoredFileUploadedBy", fields: [uploadedById], references: [id], onDelete: Restrict)
+  uploadedAt   DateTime @default(now()) @map("uploaded_at") @db.Timestamptz(6)
+
+  pass Pass?
+
+  @@map("stored_file")
+}
+
+model Pass {
+  id     String @id @default(uuid()) @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+
+  holderName String @map("holder_name")
+  phone      String
+  email      String
+  plate      String
+  plateNorm  String @map("plate_norm")
+
+  vehicleCategoryId  String           @map("vehicle_category_id") @db.Uuid
+  vehicleCategory    VehicleCategory  @relation(fields: [vehicleCategoryId], references: [id], onDelete: Restrict)
+  customerCategoryId String           @map("customer_category_id") @db.Uuid
+  customerCategory   CustomerCategory @relation(fields: [customerCategoryId], references: [id], onDelete: Restrict)
+
+  receiptFileId String?     @unique @map("receipt_file_id") @db.Uuid
+  receiptFile   StoredFile? @relation(fields: [receiptFileId], references: [id], onDelete: Restrict)
+
+  createdById String   @map("created_by") @db.Uuid
+  createdBy   AppUser  @relation("PassCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cancelledAt   DateTime? @map("cancelled_at") @db.Timestamptz(6)
+  cancelledById String?   @map("cancelled_by") @db.Uuid
+  cancelledBy   AppUser?  @relation("PassCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  cancelReason  String?   @map("cancel_reason")
+
+  periods PassPeriod[]
+  tokens  PassToken[]
+
+  @@unique([id, siteId])
+  @@index([siteId, createdAt])
+  @@map("pass")
+}
+
+model PassPeriod {
+  id     String @id @default(uuid()) @db.Uuid
+  passId String @map("pass_id") @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  pass   Pass   @relation(fields: [passId, siteId], references: [id, siteId], onDelete: Restrict)
+
+  seq        Int
+  months     Int
+  amountKobo Int              @map("amount_kobo")
+  status     PassPeriodStatus @default(UNPAID)
+
+  paidPaymentId String?  @unique @map("paid_payment_id") @db.Uuid
+  paidPayment   Payment? @relation("PassPeriodPaidPayment", fields: [paidPaymentId, id], references: [id, passPeriodId], onDelete: Restrict, onUpdate: Restrict)
+
+  startDate DateTime? @map("start_date") @db.Date // set by the database when PAID
+  endDate   DateTime? @map("end_date") @db.Date
+
+  importBatchId String? @map("import_batch_id") @db.Uuid
+
+  createdById String   @map("created_by") @db.Uuid
+  createdBy   AppUser  @relation("PassPeriodCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  payments Payment[] @relation("PassPeriodPayments")
+
+  @@unique([passId, seq])
+  @@unique([id, amountKobo])
+  @@map("pass_period")
+}
+
+model PassToken {
+  id     String @id @default(uuid()) @db.Uuid
+  passId String @map("pass_id") @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  pass   Pass   @relation(fields: [passId, siteId], references: [id, siteId], onDelete: Restrict)
+
+  token          String          @unique // never logged, never in an audit detail
+  reason         PassTokenReason
+  issuedAt       DateTime        @default(now()) @map("issued_at") @db.Timestamptz(6)
+  firstPrintedAt DateTime?       @map("first_printed_at") @db.Timestamptz(6)
+  printCount     Int             @default(0) @map("print_count")
+
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(6)
+  revokedById  String?   @map("revoked_by") @db.Uuid
+  revokedBy    AppUser?  @relation("PassTokenRevokedBy", fields: [revokedById], references: [id], onDelete: Restrict)
+  revokeReason String?   @map("revoke_reason")
+
+  @@map("pass_token")
 }
 
 // ---------------------------------------------------------------------------
@@ -365,9 +553,10 @@ model Payment {
 
   // The ticket paid for, and its fee: (ticket_id, amount_kobo) must match
   // ticket (id, fee_kobo).
-  ticketId   String @map("ticket_id") @db.Uuid
+  // PASS-1: a payment is for a ticket OR a pass period (payment_one_subject_check).
+  ticketId   String? @map("ticket_id") @db.Uuid
   amountKobo Int    @map("amount_kobo")
-  ticket     Ticket @relation("TicketPayments", fields: [ticketId, amountKobo], references: [id, feeKobo], onDelete: Restrict, onUpdate: Restrict)
+  ticket     Ticket? @relation("TicketPayments", fields: [ticketId, amountKobo], references: [id, feeKobo], onDelete: Restrict, onUpdate: Restrict)
 
   method PaymentMethod
 
@@ -381,8 +570,14 @@ model Payment {
   // The booth: who, where, which device.
   operatorId String  @map("operator_id") @db.Uuid
   operator   AppUser @relation(fields: [operatorId], references: [id], onDelete: Restrict)
-  gateId     String  @map("gate_id") @db.Uuid
-  gate       Gate    @relation(fields: [gateId], references: [id], onDelete: Restrict)
+  // The booth; NULL exactly for a pass payment (taken in the portal).
+  gateId     String? @map("gate_id") @db.Uuid
+  gate       Gate?   @relation(fields: [gateId], references: [id], onDelete: Restrict)
+
+  // PASS-1: the pass period paid for; (pass_period_id, amount_kobo) must match pass_period (id, amount_kobo).
+  passPeriodId String?      @map("pass_period_id") @db.Uuid
+  passPeriod   PassPeriod?  @relation("PassPeriodPayments", fields: [passPeriodId, amountKobo], references: [id, amountKobo], onDelete: Restrict, onUpdate: Restrict)
+  paidPeriods  PassPeriod[] @relation("PassPeriodPaidPayment")
   deviceRef  String  @map("device_ref")
 
   status PaymentStatus @default(PENDING)
@@ -425,8 +620,10 @@ model Payment {
 
   // Target of the ticket's composite key: the paying payment belongs to it.
   @@unique([id, ticketId])
+  @@unique([id, passPeriodId])
   @@index([siteId, status])
   @@index([ticketId])
+  @@index([passPeriodId])
   @@map("payment")
 }
 

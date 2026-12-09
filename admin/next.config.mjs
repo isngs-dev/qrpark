@@ -18,12 +18,22 @@ export const SECURITY_HEADERS = [
   { key: 'Referrer-Policy', value: 'no-referrer' },
 ];
 
+export const RECEIPT_CSP = "default-src 'none'; sandbox; frame-ancestors 'none'";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // PASS-1: the New pass form carries a receipt image of up to 5 MB (the
+  // backend's limit) through a Server Action; Next's default is 1 MB.
+  experimental: { serverActions: { bodySizeLimit: '6mb' } },
   async headers() {
-    return [{ source: '/:path*', headers: SECURITY_HEADERS }];
+    return [
+      { source: '/:path*', headers: SECURITY_HEADERS },
+      // PASS-1: a receipt image runs nothing and loads nothing, even if opened
+      // directly. Last, so it replaces the general CSP for these paths only.
+      { source: '/receipts/:path*', headers: [{ key: 'Content-Security-Policy', value: RECEIPT_CSP }] },
+    ];
   },
 };
 

@@ -75,6 +75,10 @@ export async function updateSettings(_p: ActionState, form: FormData): Promise<A
   if (!/^\d{1,2}$/.test(window)) return { error: 'The payment window is a whole number of minutes, 1 to 30.' };
   const transferWindow = text(form, 'transferWindowMinutes');
   if (!/^\d{1,2}$/.test(transferWindow)) return { error: 'The Monnify window is a whole number of minutes, 5 to 40.' };
+  // PASS-1: empty turns the pass minimum off (null).
+  const minTyped = text(form, 'passMinAmount');
+  const passMinAmountKobo = minTyped === '' ? null : koboFromNaira(minTyped);
+  if (minTyped !== '' && passMinAmountKobo === null) return { error: 'The pass minimum is an amount in naira, for example 10000, or empty for no minimum.' };
   return write(
     '/admin/settings',
     'PATCH',
@@ -85,6 +89,7 @@ export async function updateSettings(_p: ActionState, form: FormData): Promise<A
       // Empty clears the line on the ticket (the backend accepts "").
       receiptOrgName: text(form, 'receiptOrgName'),
       receiptContactLine: text(form, 'receiptContactLine'),
+      passMinAmountKobo,
     },
     '/settings',
     'Settings saved.',

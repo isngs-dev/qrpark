@@ -230,7 +230,7 @@ export class PaymentsService {
           const again = await this.replay(this.prisma, siteId, input.idempotencyKey, request);
           if (again) return { created: false, payment: again };
           const pending = await this.prisma.payment.findFirst({
-            where: { siteId, status: 'PENDING', OR: [{ ticketId }, { operatorId: actor.id }] },
+            where: { siteId, status: 'PENDING', OR: [{ ticketId }, { operatorId: actor.id, ticketId: { not: null } }] },
             select: { id: true },
           });
           throw new ConflictException({
@@ -284,7 +284,8 @@ export class PaymentsService {
   /** The operator's own payment, with its ticket summary. Anyone else's, or a malformed id: 404. */
   async get(actor: Actor, id: string) {
     const siteId = await this.site.getId();
-    const payment = UUID.test(id) ? await this.prisma.payment.findFirst({ where: { id, siteId, operatorId: actor.id } }) : null;
+    // PASS-1: ticket payments only; a pass payment is never seen at the booth.
+    const payment = UUID.test(id) ? await this.prisma.payment.findFirst({ where: { id, siteId, operatorId: actor.id, ticketId: { not: null } } }) : null;
     if (!payment) throw new NotFoundException('Unknown payment');
     return this.view(this.prisma, payment);
   }
@@ -310,7 +311,7 @@ export class PaymentsService {
     const siteId = await this.site.getId();
     await locationFor(this.prisma, actor, siteId, 'BOOTH');
     const payment = UUID.test(id)
-      ? await this.prisma.payment.findFirst({ where: { id, siteId, operatorId: actor.id, method: { not: 'CASH' } } })
+      ? await this.prisma.payment.findFirst({ where: { id, siteId, operatorId: actor.id, method: { not: 'CASH' }, ticketId: { not: null } } })
       : null;
     if (!payment) throw new NotFoundException('Unknown payment');
 
@@ -368,7 +369,7 @@ export class PaymentsService {
 
     const result = await this.prisma.$transaction(
       async (tx) => {
-        const ticket = await this.lockTicket(tx, payment.ticketId);
+        const ticket = await this.lockTicket(tx, ticketOf(payment));
         const [{ status }] = await tx.$queryRaw<Array<{ status: Payment['status'] }>>`
           SELECT status::text AS status FROM payment WHERE id = ${payment.id}::uuid FOR UPDATE`;
         if (status !== 'PENDING') return { cancelled: false, status, ticketNumber: ticket.ticket_number };
@@ -453,7 +454,8 @@ export class PaymentsService {
    * Paystack first and blocks only if Paystack still has it open.
    */
   private async refuseLivePending(siteId: string, of: { operatorId: string } | { ticketId: string }) {
-    const pending = await this.prisma.payment.findFirst({ where: { siteId, status: 'PENDING', ...of } });
+    // PASS-1: ticket payments only (an admin's pass payments block nobody).
+    const pending = await this.prisma.payment.findFirst({ where: { siteId, status: 'PENDING', ticketId: { not: null }, ...of } });
     if (!pending) return;
     const minutes = await this.settlement.windowMinutes(siteId, pending.provider);
     if (windowExpired(pending.createdAt, new Date(), minutes)) {
@@ -516,7 +518,7 @@ export class PaymentsService {
       // The checkout only while there is something to pay on it.
       authorizationUrl: pending ? payment.authorizationUrl : null,
       accessCode: pending ? payment.accessCode : null,
-      ticket: await loadSummary(db, payment.ticketId),
+      ticket: await loadSummary(db, ticketOf(payment)),
     };
   }
 }
@@ -554,7 +556,9 @@ function outcomeOf(status: Payment['status']): CancelResult['outcome'] {
   return 'ALREADY_ENDED';
 }
 
-function subjectOf(ticketId: string, method: Method): string {
+function subjectOf(ticketId: string | null, method: Method): string {
+  // PASS-1: a pass payment (no ticket) never matches a booth request.
+  if (ticketId === null) return `pass:${method}`;
   // TRANSFER-1: an online start is the same request whatever it was confirmed as.
   return `${ticketId}:${method === 'CASH' ? 'CASH' : 'ONLINE'}`;
 }
@@ -569,4 +573,10 @@ function refuse(ticket: LockedTicket): void {
 /** The gateway's name in messages to the booth and in logs. */
 function providerName(provider: Payment['provider']): string {
   return provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
+}
+
+/** PASS-1: the booth handles ticket payments only, and every lookup above filters on it. */
+function ticketOf(payment: { ticketId: string | null; id: string }): string {
+  if (payment.ticketId === null) throw new NotFoundException('Unknown payment');
+  return payment.ticketId;
 }

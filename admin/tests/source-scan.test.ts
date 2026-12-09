@@ -101,11 +101,13 @@ test('nothing changes state through a GET: GET forms (report filters) never call
     }
   }
   assert.ok(getForms >= 4, `${getForms} report filter forms`);
-  // Sprint 5c: exactly one route handler, the read-only CSV download, and it exports GET only.
+  // Sprint 5c: route handlers are read-only downloads exporting GET only: the CSV (5c) and a pass's receipt image (PASS-1).
   const routeHandlers = all.filter((f) => /\/route\.(ts|js)$/.test(f.path));
-  assert.deepEqual(routeHandlers.map((f) => f.path), ['app/csv/[report]/route.ts']);
-  const exported = [...routeHandlers[0].text.matchAll(/export\s+(?:async\s+)?(?:function|const)\s+(\w+)/g)].map((m) => m[1]);
-  assert.deepEqual(exported.filter((n) => n !== 'dynamic'), ['GET'], `the CSV route exports ${exported.join(', ')}`);
+  assert.deepEqual(routeHandlers.map((f) => f.path).sort(), ['app/csv/[report]/route.ts', 'app/receipts/[passId]/route.ts']);
+  for (const handler of routeHandlers) {
+    const exported = [...handler.text.matchAll(/export\s+(?:async\s+)?(?:function|const)\s+(\w+)/g)].map((m) => m[1]);
+    assert.deepEqual(exported.filter((n) => n !== 'dynamic'), ['GET'], `${handler.path} exports ${exported.join(', ')}`);
+  }
   const writes = lines.filter((l) => /method:\s*'(POST|PATCH|DELETE)'/.test(l.line));
   const outside = writes.filter((l) => !/^lib\/(\w|-)+-actions\.ts$|^lib\/api\.ts$|^middleware\.ts$/.test(l.path));
   assert.equal(outside.length, 0, where(outside));
@@ -216,4 +218,63 @@ test('the security headers are set for every route', async () => {
   assert.equal(h['x-content-type-options'], 'nosniff');
   assert.equal(h['referrer-policy'], 'no-referrer');
   assert.equal(h['x-frame-options'], 'DENY');
+  // PASS-1: a receipt image runs and loads nothing; this rule comes after the general one, so it wins.
+  const receipts = rules.findIndex((r) => r.source === '/receipts/:path*');
+  assert.ok(receipts > rules.indexOf(every), 'the receipts rule is after the general rule');
+  const csp = rules[receipts].headers.find((x) => x.key === 'Content-Security-Policy')?.value ?? '';
+  assert.match(csp, /default-src 'none'/);
+  assert.match(csp, /\bsandbox\b/);
+  assert.match(csp, /frame-ancestors 'none'/);
+});
+
+// ----------------------------------------------------------------- PASS-1
+
+const STICKER = 'app/(portal)/passes/[id]/sticker/sticker-printer.tsx';
+const PASS_FILES = all.filter((f) => /^app\/\(portal\)\/passes\/|^lib\/(passes|qr|receipt-route)/.test(f.path));
+
+test('PASS-1: the QR is drawn in the page by the bundled library, never by an outside service or an image request', () => {
+  const importers = all.filter((f) => /from 'qrcode-generator'/.test(f.text)).map((f) => f.path);
+  assert.deepEqual(importers, ['lib/qr.ts'], 'only lib/qr.ts imports the QR library');
+  const drawers = all.filter((f) => /\bqrDrawing\(/.test(f.text) && f.path !== 'lib/qr.ts').map((f) => f.path);
+  assert.deepEqual(drawers, [STICKER], 'only the sticker printer draws a QR');
+  // No QR service, no image or data URL made from the code: the token never leaves the page in a request.
+  const services = lines.filter((l) => /(qrserver|chart\.googleapis|quickchart|goqr|qr-code-generator|api\.qr|createDataURL|createImgTag|toDataURL)/i.test(l.line));
+  assert.equal(services.length, 0, where(services));
+  const sticker = all.find((f) => f.path === STICKER);
+  assert.ok(sticker, STICKER);
+  assert.match(sticker.text, /<svg[\s\S]*?<path d=\{qr\.path\}/, 'the QR is an inline SVG path');
+  const outside = lines.filter((l) => l.path === STICKER && /https?:\/\//.test(l.line));
+  assert.equal(outside.length, 0, where(outside));
+  const images = [...sticker.text.matchAll(/<img\b[^>]*src=([^\s>]+)/g)].map((m) => m[1]);
+  assert.deepEqual(images, ['"/gsd-logo.png"', '"/aic-logo.png"'], 'the only images are the two same-origin logos');
+});
+
+test('PASS-1: a QR token is never in a URL, a cookie, browser storage or a log', () => {
+  const urlish = /(href=|redirect\(|router\.(push|replace)|searchParams|URLSearchParams|location\.|window\.open|fetch\(|\?token|&token)/;
+  const hits = PASS_FILES.flatMap((f) => f.text.split('\n').map((line, i) => ({ path: f.path, n: i + 1, line })))
+    .filter((l) => /\btoken\b/i.test(l.line) && urlish.test(l.line));
+  assert.equal(hits.length, 0, where(hits));
+  for (const f of PASS_FILES) {
+    assert.doesNotMatch(f.text, /localStorage|sessionStorage|document\.cookie|IndexedDB|console\./, f.path);
+  }
+  // The sticker arrives through a Server Action (POST), never a page or a GET.
+  const actions = all.find((f) => f.path === 'lib/passes-actions.ts');
+  assert.ok(actions);
+  assert.match(actions.text, /^'use server';/);
+  assert.match(actions.text, /api<Sticker>\(`\/admin\/passes\/\$\{passId\}\/sticker`, \{ method: 'POST' \}\)/);
+  const pages = all.filter((f) => /^app\/\(portal\)\/passes\/.*page\.tsx$/.test(f.path));
+  assert.ok(pages.length >= 4, `${pages.length} pass pages`);
+  // The code only: a comment may explain where the token is (and is not).
+  const code = (t: string) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  for (const f of pages) assert.doesNotMatch(code(f.text), /\/sticker`,\s*\{|printSticker|token/i, `${f.path} must not fetch or hold a token`);
+});
+
+test('PASS-1: the sticker page drops the token after printing, on Close, and holds it nowhere but its state', () => {
+  const sticker = all.find((f) => f.path === STICKER);
+  assert.ok(sticker);
+  assert.match(sticker.text, /addEventListener\('afterprint', drop\)/, 'the token is dropped when the print dialog closes');
+  assert.match(sticker.text, /const drop = \(\) => \{[\s\S]*?setSticker\(null\);[\s\S]*?\};/, 'drop clears the sticker');
+  assert.match(sticker.text, /Close without printing/);
+  assert.equal([...sticker.text.matchAll(/setSticker\(null\)/g)].length, 2, 'cleared after print and on Close');
+  assert.doesNotMatch(sticker.text, /useRef|useMemo|useContext|createContext|window\.\w+\s*=/, 'no second place for the token');
 });

@@ -5,8 +5,11 @@ during the festive season, until the full E-Parking system is ready. Three
 jobs, one QR ticket per vehicle: the **entry** operator picks the vehicle
 category and prints the ticket; the **payment booth** operator scans it and
 takes cash or card; the **exit** operator scans it once to let the vehicle
-out. It is deliberately small. Read `docs/01-flow.md` first; it is the master
-reference for behaviour. `docs/02-scope.md` says what is in and out.
+out. A second kind of customer, the **pass user**, has a QR sticker on the car
+for a pass period (a month or longer), created and paid for in the Admin
+Portal and scanned at entry and at exit. `docs/pass-flow.md` is the reference
+for passes. It is deliberately small. Read `docs/01-flow.md` first; it is the
+master reference for behaviour. `docs/02-scope.md` says what is in and out.
 
 Source of the flow: management's "QR-Based Market Parking Payment & Validation
 System — Scope of Work", narrowed by the decisions of 2026-11-07 recorded
@@ -100,14 +103,17 @@ it.
   Monnify's verify call (a Monnify webhook only triggers a verify), or (b) a
   PAYMENT_OPERATOR confirming CASH at their in-service booth. No other path
   sets PAID. The database backs it: a ticket can become PAID only by pointing
-  at a SUCCESS payment of its own, and VALIDATED requires PAID.
+  at a SUCCESS payment of its own, and VALIDATED requires PAID. For passes, see
+  `### Passes`: a period is PAID only through its own Monnify verify or an
+  ADMIN's cash confirmation; a pass is let out at exit even when expired, and
+  is flagged.
 - **Exit validation is single use.** The first successful exit scan marks the
   ticket VALIDATED, atomically, in one conditional database update (only if
   PAID, not validated and not expired), on the database clock. Two exit
   devices scanning the same ticket at the same moment: exactly one gets
   "Valid — allow exit", the other "Already used". A read-then-write check is
   not enough.
-- **Check ticket is read-only**, for all three operator jobs: it returns the
+- **Check is read-only**, for tickets and passes, for all three operator jobs: it returns the
   payment status, validation status, fee and times, and never changes
   anything. The booth uses it after a scan.
 - **Validity: the day of issue only.** A ticket is valid until the end of the
@@ -129,16 +135,92 @@ it.
   miss is the same 404.
 - Every scan (check or exit) is recorded: ticket (if found), result, location,
   operator, device, backend time. The scanned text is never stored, logged or
-  put in an error message.
+  put in an error message. Pass entry scans are recorded the same way. A pass
+  payment-link token is never stored, logged or put in an error message; only
+  its hash is stored.
 - Scan results (exactly these, in plain words on screen):
   `VALID` (exit only: allow exit) · `ACTIVE` (check only: paid, not validated,
   not expired) · `PAYMENT_REQUIRED` (unpaid: go to the payment booth) ·
   `ALREADY_USED` (show when, which gate, which operator) · `EXPIRED` (issued on
   an earlier day) · `INVALID_QR` (not a token we could have issued) ·
   `NOT_FOUND` (well-formed token, no ticket).
+  For a pass (PASS-3): `PASS_IN` (entry: recorded inside) · `PASS_OUT` (exit:
+  visit closed) · `PASS_OUT_FLAGGED` (exit allowed; expired, no open entry, or
+  a second exit (DUPLICATE_EXIT); shown to the admin) · `PASS_INSIDE` (entry
+  refused: already inside, show since when and which gate) · `PASS_EXPIRED`
+  (entry refused) · `PASS_OK` (check only: valid today, show inside or
+  outside). `INVALID_QR` and `NOT_FOUND` as for tickets. Every exit and entry
+  device must run an APK that knows these results before the first sticker is
+  handed out; an older APK shows "Cannot verify".
 - **No connection, no exit approval.** If the backend cannot be reached, the
   exit screen says it cannot verify and never shows "Valid". There is no
   offline validation and no offline payment.
+
+### Passes
+
+Decided 2026-12-09 (PASS-1 plan, reviewed). `docs/pass-flow.md` is the
+reference; jobs PASS-1 (records, cash, sticker), PASS-3 (gates), PASS-IMPORT,
+PASS-2 (payment link), PASS-4.
+
+- **A pass is created by an ADMIN in the Admin Portal**: name, phone, email,
+  plate, vehicle type, customer category, duration (in calendar months, from the
+  choices the category allows). A category may require a receipt image (shop
+  owners do): without it the pass cannot be created. The image is JPEG or PNG
+  only (decided by its leading bytes), 5 MB at most, the original kept; it is
+  stored privately (a volume included in the backup), served to admins only as
+  a download with nosniff, and every view is audited.
+- **One pass per plate**: any pass not cancelled holds its plate, expired
+  included (an expired pass is renewed, never created again). Plates are
+  compared without spaces, dashes and case. Enforced by the database.
+- **Cancel an unpaid pass**: an ADMIN may cancel a pass, with a reason, audited,
+  only while it has no SUCCESS and no PENDING payment (ABANDONED and FAILED are
+  fine) and no paid or imported period. The plate is then free. A payment
+  Monnify confirms later for a cancelled pass goes to the attention list: it is
+  recorded, never PAID, never lost (refund in Monnify's dashboard).
+- **No QR until paid.** A pass gets its QR (an opaque random token, at least 128
+  bits, stored as tickets' tokens are) only when its first period is PAID; the
+  sticker is refused before. Renewal keeps the same QR. A damaged sticker is
+  reprinted with the same QR. Never a second live QR for a pass. A token
+  history is kept; replacing a QR is not offered.
+- **A pass period is PAID only by** (a) Monnify's verify answer for that
+  period's own payment (PAID, our reference, exact amount, NGN, a method we
+  offered), or (b) an ADMIN confirming CASH for it in the Admin Portal. The only
+  other way a period is active is the audited import of existing pass users
+  (job PASS-IMPORT). The database backs it: an active period points at a SUCCESS
+  payment of its own, or is marked imported. Until PASS-2, the sweep, the late
+  check and ticket settlement leave pass payments alone.
+- **The amount is typed by the admin**: a positive whole number of kobo, at or
+  above the minimum-amount setting when that setting is on (off by default). Each
+  amount set is audited with the admin's name. It is frozen once a payment link
+  or a cash confirmation exists for the period (enforced by the database).
+- **Period dates** are Africa/Lagos calendar dates, set when payment is
+  confirmed, by the database, on its clock. A first period, or a late renewal
+  (paid after the old end date), starts on the day payment is confirmed. An
+  early renewal starts the day after the latest end date of the pass's periods
+  (so a chain of advance renewals follows on). A period of N months ends the
+  day before the same day-of-month N months later. If that day does not exist,
+  it ends on the last day of that month (31 Jan + 1 month ends 28/29 Feb). A
+  pass is valid on a day if and only if a paid or imported period covers that
+  Lagos date.
+- **At the gates** (PASS-3): entry scans the sticker. It is refused if expired,
+  not active, or already inside (one open visit per pass, enforced by the
+  database). If accepted, the visit is recorded INSIDE. Exit scans the same
+  sticker and closes the visit. **Exit never traps a car**: an expired pass,
+  or one with no open visit, is let out and the visit is flagged for the admin;
+  a second exit scan of the same pass is let out too and flagged
+  DUPLICATE_EXIT. Checking a pass is read-only and never creates or closes a
+  visit. An admin may close a visit left open (a missed exit scan) with a
+  required reason, audited.
+- **What operators see** for a pass: name, customer category, plate, vehicle
+  type, valid-until date. Phone, email and the receipt image are for admins
+  only.
+- **Pass payment link** (PASS-2): our own link, emailed to the customer, valid
+  24 hours, replaced by Regenerate (the old one stops working). Its token is
+  random, stored only as a hash, and travels in the link's `#` fragment, so no
+  server, proxy or access log ever receives it. Opening it gives ONE Monnify
+  checkout offering CARD and ACCOUNT_TRANSFER. A new checkout is made only
+  after Monnify confirms the earlier one for that period is unpaid and past its
+  late-check window. The QR is never emailed; a receipt is.
 
 ### Money
 
@@ -147,10 +229,11 @@ it.
   terminal card payment later. The customer never chooses. Cash is confirmed
   by the booth operator.
 - **All amounts are integers in kobo.** Never floating point, anywhere.
-- **The backend sets every amount.** A flat price per vehicle category, set in
-  the Admin Portal. No hourly billing, no duration, no discounts. The app shows
-  what the backend returns and sends a category code or a ticket, never a
-  price.
+- **The backend sets every ticket amount.** A flat price per vehicle category,
+  set in the Admin Portal. No hourly billing, no duration, no discounts. The app
+  shows what the backend returns and sends a category code or a ticket, never a
+  price. A pass amount is typed by an ADMIN in the portal (see `### Passes`);
+  an app never sends one.
 - **The fee is snapshotted on the ticket at creation.** A price change never
   changes a ticket already issued. A payment's amount must equal its ticket's
   fee snapshot (enforced by the database).
@@ -159,11 +242,18 @@ it.
   dialog: the amount on the button is the confirmation. A double tap must not
   post twice. Every cash confirmation records operator, booth, device and
   backend time, and is audited.
+- **Pass cash** is confirmed once by an ADMIN in the Admin Portal ("Confirm ₦N
+  cash received" for that pass period; a double click does not post twice). It
+  records the admin, device and backend time, is audited, and appears in a
+  per-admin cash report on the Finance page, where passes are shown separately
+  from tickets with a combined total. This is the only cash an ADMIN confirms;
+  ticket cash stays with the PAYMENT_OPERATOR at the booth.
 - **Cash cannot be verified by the system.** The controls are the record of
   every confirmation and the admin Finance page, where recorded cash is
   compared with the physical cash.
 - **Card:** the ticket becomes PAID only when the payment's own gateway
-  confirms. **Verify every webhook signature** before acting on it. **Webhook
+  confirms. A pass payment always uses Monnify (the pass link), whatever
+  PAYMENT_PROVIDER says for the booth. **Verify every webhook signature** before acting on it. **Webhook
   handling is idempotent**, keyed on our own payment reference. Verify
   fallback: delayed checks inside the payment window, then a background sweep;
   a check changes a payment only on that gateway's answer.
@@ -182,9 +272,11 @@ it.
     transfer, or any other or unreadable method, is never PAID and goes to
     the attention list. Offered while PAYMENT_PROVIDER is monnify.
 - **No double payment, in the database:** at most one SUCCESS payment per
-  ticket; at most one PENDING payment per ticket; at most one PENDING payment
-  per operator; the idempotency key unique on payments and on tickets. A Redis
-  lock per operator covers starting a card payment (fail closed).
+  ticket and per pass period; at most one PENDING payment per ticket and per
+  pass period; at most one PENDING ticket payment per operator (a pass payment
+  does not count against an admin); the idempotency key unique on payments and on
+  tickets. A Redis lock per operator covers starting a card payment at the booth,
+  and a lock per pass period covers opening a pass checkout (fail closed).
 - **No refunds, reversals or overrides** in release 1, neither in the app nor in
   the admin. Mistakes are handled off-system. Card refunds are done in the
   gateway's own dashboard (Paystack's or Monnify's).
@@ -205,10 +297,11 @@ it.
   **EXIT** (gates). Each operator is assigned to one in-service location of the
   matching kind. Expected size: 1–2 entry gates, 1–2 exit gates, 2–3 booths.
   One market per deployment.
-- Entry operators: create tickets, reprint, look up by number, check.
-  Payment operators: check, look up by number, take cash, card or transfer
-  payment.
-  Exit operators: validate, check.
+- Entry operators: create tickets, reprint, look up by number, check, and scan
+  passes in. Payment operators: check, look up by number, take cash, card or
+  transfer payment for tickets. Exit operators: validate tickets, scan passes
+  out, check. Admins: everything in the Admin Portal, including passes (create,
+  amount, payment link, pass cash, sticker, close a visit, import).
 - Admin Portal: ADMIN only. The admin can deactivate or **delete** an account
   (a soft delete: hidden, cannot sign in, sessions end at once, username
   reusable, history kept). Nobody can delete or deactivate themselves or the
@@ -304,7 +397,9 @@ it.
 - **Ticket branding:** the GSD logo on the left and the AIC logo on the right
   (copied from eparking); the brand line is the site's organisation name (else
   its display name) with the contact line beneath, both edited in the Admin
-  Portal. The ticket never says "E-Parking".
+  Portal. The ticket never says "E-Parking". The pass sticker carries the same
+  branding, a large QR, the holder's name and the plate; it never says
+  E-Parking.
 - Adapters are chosen by capability at run time. **No device model names,
   serial numbers or device lists in code.**
 
@@ -372,3 +467,8 @@ If a sprint needs one of these, stop and ask:
 - Dropping the device registry that the scope document lists — to confirm with
   management
 - Whether the Paystack test webhook can be shared with eparking's test setup
+- Passes (do not block PASS-1): the email service for the pass link and
+  receipts (provider, sending domain, who holds the account; blocks PASS-2);
+  the data and columns for importing existing pass users (PASS-IMPORT);
+  retention of pass personal data and receipt images, and the NDPA privacy
+  notice; the sticker's printer, size and material

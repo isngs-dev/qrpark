@@ -33,6 +33,7 @@ const SETTINGS = {
   transferWindowMinutes: true,
   receiptOrgName: true,
   receiptContactLine: true,
+  passMinAmountKobo: true,
   updatedAt: true,
 } as const;
 
@@ -176,6 +177,7 @@ export class ConfigService {
       transferWindowMinutes?: number;
       receiptOrgName?: string | null;
       receiptContactLine?: string | null;
+      passMinAmountKobo?: number | null;
     },
     actorId: string,
   ) {
@@ -186,6 +188,7 @@ export class ConfigService {
       transferWindowMinutes?: number;
       receiptOrgName?: string | null;
       receiptContactLine?: string | null;
+      passMinAmountKobo?: number | null;
     } = {};
     if (input.displayName !== undefined) data.displayName = cleanDisplayName(input.displayName);
     if (input.paymentWindowMinutes !== undefined) {
@@ -199,6 +202,10 @@ export class ConfigService {
     if (input.receiptOrgName !== undefined) data.receiptOrgName = cleanReceiptLine(input.receiptOrgName, 'receiptOrgName');
     if (input.receiptContactLine !== undefined) {
       data.receiptContactLine = cleanReceiptLine(input.receiptContactLine, 'receiptContactLine');
+    }
+    if (input.passMinAmountKobo !== undefined) {
+      if (input.passMinAmountKobo !== null) assertPriceKobo(input.passMinAmountKobo, 'passMinAmountKobo');
+      data.passMinAmountKobo = input.passMinAmountKobo;
     }
     if (Object.keys(data).length === 0) throw new BadRequestException('Nothing to change');
 

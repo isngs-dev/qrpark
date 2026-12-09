@@ -90,6 +90,10 @@ services:
       MONNIFY_CONTRACT_CODE: ${MONNIFY_CONTRACT_CODE:-}
       MONNIFY_REDIRECT_URL: ${MONNIFY_REDIRECT_URL:-}
       MONNIFY_WEBHOOK_IPS: ${MONNIFY_WEBHOOK_IPS:-}
+      # PASS-1: pass receipt images, on a private volume mounted only here;
+      # deploy/backup.sh archives it with every database dump.
+      RECEIPTS_DIR: /data/receipts
+    volumes: ["receipts:/data/receipts"]
     networks: [data, api_edge]
     depends_on:
       postgres: { condition: service_healthy }
@@ -181,5 +185,6 @@ networks:
 volumes:
   pgdata:
   redisdata:
+  receipts:
   caddy_data:
   caddy_config:

@@ -338,3 +338,31 @@ textarea::placeholder {
     transition-duration: 0.01ms !important;
   }
 }
+
+/**
+ * PASS-1: printing a pass sticker. On a page holding a sticker, the printed
+ * page shows the sticker alone (the shell, the buttons and the text around it
+ * are hidden), at its own size, black on white. Every other page prints as
+ * before.
+ */
+@media print {
+  body:has(.sticker-print) * {
+    visibility: hidden !important;
+  }
+  body:has(.sticker-print) .sticker-print,
+  body:has(.sticker-print) .sticker-print * {
+    visibility: visible !important;
+  }
+  body:has(.sticker-print) .sticker-print {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    margin: 0 auto;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  @page {
+    margin: 8mm;
+  }
+}

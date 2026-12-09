@@ -36,8 +36,8 @@ export default async function AttentionPage({ searchParams }: { searchParams: Pr
         <p className="text-[12.5px] text-ink-soft">All times are Lagos time</p>
       </div>
       <div className="mb-4 rounded-[9px] bg-accent-wash px-4 py-3 text-[12.5px] text-accent">
-        Money Monnify reports that this system did not accept: a part or over payment, a method we did not offer, a reversal or a
-        rejected transfer. None of it is revenue, and none of it paid a ticket. Confirm with Monnify, settle or refund it in the
+        Money Monnify reports that this system did not accept: a part or over payment, a method we did not offer, a reversal, a
+        rejected transfer, or a payment for a pass cancelled meanwhile. None of it is revenue, and none of it paid a ticket or a pass. Confirm with Monnify, settle or refund it in the
         Monnify dashboard, then mark it handled here. Marking it handled changes nothing about the payment or the ticket.
       </div>
       <div className="mb-4 flex gap-2">
@@ -52,7 +52,7 @@ export default async function AttentionPage({ searchParams }: { searchParams: Pr
         <TableWrap>
           <thead>
             <tr>
-              <Th>Reported</Th><Th>Why</Th><Th>Ticket</Th><Th align="right">Fee</Th><Th align="right">Monnify says received</Th>
+              <Th>Reported</Th><Th>Why</Th><Th>Ticket or pass</Th><Th align="right">Fee</Th><Th align="right">Monnify says received</Th>
               <Th>Method</Th><Th>Payment</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th><Th>Handled</Th>
             </tr>
           </thead>
@@ -64,12 +64,16 @@ export default async function AttentionPage({ searchParams }: { searchParams: Pr
                   <Pill tone="bad">{ATTENTION_LABELS[r.reason] ?? r.reason}</Pill>
                   <p className="mt-1 max-w-[320px] text-xs text-ink-soft">{r.text}</p>
                 </Td>
-                <Td variant="mono">{r.ticketNumber}</Td>
+                <Td variant="mono">
+                  {r.pass ? (
+                    <Link href={`/passes/${r.pass.id}`} className="text-accent underline">Pass {r.pass.plate} (period {r.pass.periodSeq})</Link>
+                  ) : r.ticketNumber}
+                </Td>
                 <Td variant="amount">{naira(r.feeKobo)}</Td>
                 <Td variant="amount">{r.amountReceivedKobo === null ? 'Not given' : naira(r.amountReceivedKobo)}</Td>
                 <Td>{METHOD_LABELS[r.method] ?? r.method}</Td>
                 <Td>{gatewayName(r.provider)}, {r.status.toLowerCase()} · not revenue</Td>
-                <Td>{r.booth.name} ({r.booth.code})</Td>
+                <Td>{r.booth ? `${r.booth.name} (${r.booth.code})` : 'Pass (no booth)'}</Td>
                 <Td>{r.operator}</Td>
                 <Td variant="mono">{r.reference}</Td>
                 <Td>

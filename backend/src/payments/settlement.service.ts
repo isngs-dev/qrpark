@@ -102,13 +102,18 @@ export class SettlementService {
     return this.prisma.$transaction(
       async (tx) => {
         const found = await tx.payment.findFirst({ where: { siteId, reference }, select: { id: true, ticketId: true } });
+        // PASS-1: a pass payment is settled by PassesService (PASS-2 wires its gateway answers); never here.
+        if (found && found.ticketId === null) {
+          this.logger.warn(`PASS_PAYMENT_IGNORED: ${reference} is a pass payment; ticket settlement does not touch it`);
+          return 'unknown-reference';
+        }
         if (!found) {
           this.logger.warn(`Paystack SUCCESS for unknown reference ${reference} via ${source}; ignored`);
           return 'unknown-reference';
         }
         const [ticket] = await tx.$queryRaw<Array<{ payment_status: string; ticket_number: string; expired: boolean; db_now: Date }>>`
           SELECT payment_status::text AS payment_status, ticket_number, (now() >= valid_until) AS expired, now() AS db_now
-            FROM ticket WHERE id = ${found.ticketId}::uuid FOR UPDATE`;
+            FROM ticket WHERE id = ${found.ticketId!}::uuid FOR UPDATE`;
         const [{ status }] = await tx.$queryRaw<Array<{ status: string }>>`
           SELECT status::text AS status FROM payment WHERE id = ${found.id}::uuid FOR UPDATE`;
         if (status === 'SUCCESS' || status === 'DUPLICATE') return 'already';
@@ -173,7 +178,7 @@ export class SettlementService {
           data: { status: 'SUCCESS', method, paidAt: ticket.db_now, ...this.answerColumns(provider, data) },
         });
         await tx.ticket.update({
-          where: { id: found.ticketId },
+          where: { id: found.ticketId! },
           data: { paymentStatus: 'PAID', paidPaymentId: payment.id, paidAt: ticket.db_now },
         });
         if (ticket.expired) {
@@ -228,7 +233,7 @@ export class SettlementService {
   async noteAttention(reference: string, provider: PaymentProvider, data: Record<string, unknown> | null): Promise<void> {
     if (provider !== 'MONNIFY' || !data) return;
     const siteId = await this.site.getId();
-    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, provider: 'MONNIFY' } });
+    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, provider: 'MONNIFY', ticketId: { not: null } } });
     if (!payment || payment.status === 'SUCCESS' || payment.status === 'DUPLICATE') return;
     const flag = monnifyAttention(payment, data);
     if (flag) await this.writeAttention(this.prisma, payment, flag);
@@ -242,7 +247,7 @@ export class SettlementService {
    */
   async noteRejected(reference: string, amountPaidKobo: number | null): Promise<'flagged' | 'confirmed' | 'unknown' | 'unchanged'> {
     const siteId = await this.site.getId();
-    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, provider: 'MONNIFY' } });
+    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, provider: 'MONNIFY', ticketId: { not: null } } });
     if (!payment) return 'unknown';
     if (payment.status === 'SUCCESS' || payment.status === 'DUPLICATE') {
       this.logger.error(`MONNIFY_REJECTED for ${reference}, a payment already ${payment.status}: nothing recorded. Check it in the Monnify dashboard.`);
@@ -256,7 +261,7 @@ export class SettlementService {
     const siteId = await this.site.getId();
     const stored = provider === 'MONNIFY' ? { gatewayEvent: monnifyStorable(data) as Prisma.InputJsonValue } : { paystackEvent: storable(data) };
     const { count } = await this.prisma.payment.updateMany({
-      where: { siteId, reference, status: 'PENDING', provider },
+      where: { siteId, reference, status: 'PENDING', provider, ticketId: { not: null } },
       data: { status: 'FAILED', ...stored },
     });
     if (count === 1) this.logger.log(`Payment ${reference} FAILED (${provider})`);
@@ -289,7 +294,8 @@ export class SettlementService {
    */
   async verifyAndApply(reference: string): Promise<void> {
     const siteId = await this.site.getId();
-    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference } });
+    // PASS-1: ticket payments only, until PASS-2 handles pass payments.
+    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, ticketId: { not: null } } });
     if (!payment || payment.status !== 'PENDING') return;
 
     const gateway = this.gatewayOf(payment);
@@ -336,7 +342,7 @@ export class SettlementService {
              provider
         FROM payment
        WHERE site_id = ${siteId}::uuid AND reference = ${reference}
-         AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')`;
+         AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED') AND ticket_id IS NOT NULL`;
     if (!found || !found.recent) return;
 
     const gateway = this.gatewayOf({ provider: found.provider, reference });

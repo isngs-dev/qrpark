@@ -100,7 +100,7 @@ test('seed-test-data: first run creates everything, audited; second run keeps ev
   const env = operatorEnv();
   const outcome = await seedTestData({ prisma, siteCode: code, env, print: first.print });
 
-  assert.equal(outcome.created.length, 13, first.lines.join('\n')); // 4 locations + 6 categories + 3 accounts
+  assert.equal(outcome.created.length, 16, first.lines.join('\n')); // 4 locations + 6 categories + 3 customer categories (PASS-1) + 3 accounts
   assert.equal(outcome.kept.length, 0);
 
   const site = await prisma.site.findUniqueOrThrow({ where: { code } });
@@ -127,7 +127,7 @@ test('seed-test-data: first run creates everything, audited; second run keeps ev
   assert.ok(await argon2.verify(byName.get('booth-1')!, env.SEED_BOOTH_PASSWORD), 'booth-1 signs in with SEED_BOOTH_PASSWORD');
   assert.ok(await argon2.verify(byName.get('exit-1')!, env.SEED_EXIT_PASSWORD), 'exit-1 signs in with SEED_EXIT_PASSWORD');
   const audit = await prisma.auditLog.findMany({ where: { siteId: site.id } });
-  assert.equal(audit.length, 13);
+  assert.equal(audit.length, 16);
   for (const pw of Object.values(env)) {
     assert.ok(!first.lines.join('\n').includes(pw), 'a password was printed');
     assert.ok(!JSON.stringify(audit).includes(pw), 'a password reached the audit log');
@@ -138,10 +138,10 @@ test('seed-test-data: first run creates everything, audited; second run keeps ev
   const second = capture();
   const again = await seedTestData({ prisma, siteCode: code, env: operatorEnv(), print: second.print });
   assert.equal(again.created.length, 0, second.lines.join('\n'));
-  assert.equal(again.kept.length, 13);
+  assert.equal(again.kept.length, 16);
   const afterRerun = await prisma.appUser.findMany({ where: { siteId: site.id, role: { not: 'ADMIN' } }, orderBy: { username: 'asc' } });
   assert.deepEqual(afterRerun.map((u) => u.passwordHash), operators.map((u) => u.passwordHash), 'a re-run changed a password');
-  assert.equal(await prisma.auditLog.count({ where: { siteId: site.id } }), 13, 're-run wrote audit rows');
+  assert.equal(await prisma.auditLog.count({ where: { siteId: site.id } }), 16, 're-run wrote audit rows');
 });
 
 test('seed-test-data: a missing or weak SEED_* password is refused before anything is read or written (6a)', async () => {

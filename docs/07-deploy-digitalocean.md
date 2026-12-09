@@ -328,9 +328,9 @@ sudo cp /opt/qrpark/deploy/systemd/qrpark-backup.service /opt/qrpark/deploy/syst
 sudo systemctl daemon-reload
 sudo systemctl enable --now qrpark-backup.timer
 sudo systemctl start qrpark-backup.service          # a first backup now
-ls -l /var/backups/qrpark                           # -rw------- deploy deploy qrpark-<UTC stamp>.dump
+ls -l /var/backups/qrpark                           # -rw------- deploy deploy qrpark-<UTC stamp>.dump and qrpark-receipts-<UTC stamp>.tar.gz
 systemctl list-timers qrpark-backup.timer           # next run: 02:30 Lagos time
-/opt/qrpark/deploy/restore-check.sh                 # restores the newest dump into a scratch database and compares every table's row count
+/opt/qrpark/deploy/restore-check.sh                 # restores the newest dump into a scratch database, compares every table's row count, and checks every receipt comes back
 ```
 
 `backup.sh`: `pg_dump` (custom format, compressed) inside the postgres
@@ -338,20 +338,35 @@ container, checked readable before it is kept, mode 600, 14 days kept, prints
 nothing unless it fails (then one line naming the failed step, in
 `journalctl -u qrpark-backup`).
 
+PASS-1: right after the dump, `backup.sh` archives the pass receipt images
+(the `receipts` volume, mounted only into the api at `/data/receipts`,
+`RECEIPTS_DIR`) as `qrpark-receipts-<same stamp>.tar.gz`, checked readable,
+mode 600, kept 14 days like the dumps. Taken after the dump, so every receipt
+row in a dump has its file. `restore-check.sh` unpacks the archive of the same
+stamp into a temporary directory and checks that every receipt row of the
+restored database has its file with the recorded SHA-256 (counts only; never
+a file name or content). Proved locally on throwaway containers (PASS-1
+evidence): a receipt deleted from the volume came back from the backup; a
+damaged one was reported (exit 1).
+
 **Copy dumps off the server** (weekly at least, and before any risky change),
 from Windows PowerShell:
 
 ```powershell
-scp -i $HOME\.ssh\qrpark_do "deploy@<DROPLET_IP>:/var/backups/qrpark/qrpark-*.dump" D:\qrpark-backups\
+scp -i $HOME\.ssh\qrpark_do "deploy@<DROPLET_IP>:/var/backups/qrpark/qrpark-*" D:\qrpark-backups\
 ```
 
 Keep them on an encrypted drive (BitLocker): a dump holds every ticket,
-payment, account name and password hash.
+payment, account name and password hash, and (PASS-1) pass holders' names,
+phones and emails; a receipts archive holds their receipt images.
 
 **Restoring after a disaster** (data written after the dump is lost):
 stop the api and portal, drop and recreate the `qrpark` database, then
 `docker exec -i qrpark-postgres-1 pg_restore -U qrpark -d qrpark --no-owner < <dump>`,
-start the api and portal, check `/health` and the portal's dashboard.
+then (PASS-1) put the receipts back from the archive of the same stamp:
+`docker compose -f compose.prod.yml run --rm --no-deps -T --entrypoint sh api -c 'tar -xzf - -C /data/receipts' < <receipts archive>`,
+start the api and portal, check `/health` and the portal's dashboard, and open
+one pass's receipt in the portal.
 
 ## 12. Updating and rolling back — *not run yet*
 

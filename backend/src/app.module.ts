@@ -32,6 +32,9 @@ import { ScansController } from './scans/scans.controller';
 import { ScansService } from './scans/scans.service';
 import { ReportsController } from './reports/reports.controller';
 import { ReportsService } from './reports/reports.service';
+import { PassesController } from './passes/passes.controller';
+import { PassesService } from './passes/passes.service';
+import { ReceiptStore } from './passes/receipt-store';
 
 @Module({
   imports: [ConfigModule.forRoot({ isGlobal: true }), CoreModule, AuthModule],
@@ -46,6 +49,7 @@ import { ReportsService } from './reports/reports.service';
     TicketsController,
     ScansController,
     ReportsController,
+    PassesController,
   ],
   providers: [
     ReportsService,
@@ -79,6 +83,8 @@ import { ReportsService } from './reports/reports.service';
     TicketsService,
     ScanStore,
     ScansService,
+    ReceiptStore,
+    PassesService,
     // Every endpoint is authenticated and role-checked unless it opts out
     // with @Public(). Enforced here, not in any client.
     { provide: APP_GUARD, useClass: AuthGuard },

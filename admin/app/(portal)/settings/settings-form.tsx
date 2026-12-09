@@ -2,7 +2,7 @@
 
 import { useActionState } from 'react';
 import { updateSettings, type ActionState } from '@/lib/config-actions';
-import { lagosTime, type Settings } from '@/lib/config-types';
+import { lagosTime, naira, type Settings } from '@/lib/config-types';
 import { Card, Feedback, Field, SubmitButton } from './form-bits';
 
 /**
@@ -63,6 +63,17 @@ export function SettingsForm({ settings }: { settings: Settings }) {
             defaultValue={settings.monnifyMode}
             disabled
             hint="Read-only: set by the backend's environment. Sandbox keys only until go-live is approved."
+          />
+        </div>
+      </Card>
+
+      <Card title="Passes" description="The lowest amount an admin may type for a pass period. Empty turns the minimum off (any positive amount).">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            label="Pass minimum amount (₦)"
+            name="passMinAmount"
+            defaultValue={settings.passMinAmountKobo === null ? '' : naira(settings.passMinAmountKobo)}
+            hint={settings.passMinAmountKobo === null ? 'Off.' : 'On: a lower amount is refused when a pass is created, renewed or its amount changed.'}
           />
         </div>
       </Card>

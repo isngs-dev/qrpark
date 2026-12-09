@@ -1,0 +1,200 @@
+'use server';
+
+import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
+import { api } from './api';
+import { koboFromNaira, naira } from './config-types';
+import {
+  RECEIPT_MAX_BYTES,
+  isId,
+  monthsLabel,
+  parseAllowedMonths,
+  sizeLabel,
+  sniffReceipt,
+  type CustomerCategory,
+  type PassView,
+  type Sticker,
+} from './passes-types';
+
+/**
+ * PASS-1: the pass writes. Server Actions (POST), never a GET. Written new,
+ * in the pattern of lib/config-actions.ts.
+ *
+ * Every one is ADMIN at the backend, which is the answer that counts, and the
+ * backend (and its database) checks every rule again. Nothing here computes an
+ * amount: the one conversion is naira to kobo of a figure the admin typed.
+ * Nothing here logs anything; a QR token passes through `printSticker` only.
+ */
+
+export interface ActionState {
+  error?: string;
+  saved?: string;
+}
+
+const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
+const AMOUNT_HELP = 'Enter the amount in naira, for example 15000 or 15,000.50.';
+
+function refresh(passId?: string) {
+  revalidatePath('/passes');
+  if (passId) revalidatePath(`/passes/${passId}`);
+}
+
+// ------------------------------------------------------------- customer categories
+
+export async function createCustomerCategory(_p: ActionState, form: FormData): Promise<ActionState> {
+  const allowedMonths = parseAllowedMonths(text(form, 'allowedMonths'));
+  if (!allowedMonths) return { error: 'Durations: whole months from 1 to 24, separated by commas, for example 1, 3, 6, 12.' };
+  const result = await api<CustomerCategory>('/admin/customer-categories', {
+    method: 'POST',
+    body: { code: text(form, 'code'), name: text(form, 'name'), allowedMonths, receiptRequired: form.get('receiptRequired') === 'on' },
+  });
+  if (!result.ok) return { error: result.message };
+  revalidatePath('/settings/customer-categories');
+  return { saved: `Customer category ${result.data.code} added.` };
+}
+
+/** Rename, durations, receipt rule, or retire / bring back. The code never changes. */
+export async function updateCustomerCategory(_p: ActionState, form: FormData): Promise<ActionState> {
+  const id = text(form, 'id');
+  if (!isId(id)) return { error: 'Unknown customer category.' };
+  const body: { name?: string; allowedMonths?: number[]; receiptRequired?: boolean; isActive?: boolean } = {};
+  if (form.has('name')) body.name = text(form, 'name');
+  if (form.has('allowedMonths')) {
+    const months = parseAllowedMonths(text(form, 'allowedMonths'));
+    if (!months) return { error: 'Durations: whole months from 1 to 24, separated by commas, for example 1, 3, 6, 12.' };
+    body.allowedMonths = months;
+  }
+  if (form.has('receiptRequiredSubmitted')) body.receiptRequired = form.get('receiptRequired') === 'on';
+  if (form.has('isActiveSubmitted')) body.isActive = form.get('isActive') === 'on';
+  const result = await api(`/admin/customer-categories/${id}`, { method: 'PATCH', body });
+  if (!result.ok) return { error: result.message };
+  revalidatePath('/settings/customer-categories');
+  return { saved: 'Customer category updated. Passes already created keep what they were created with.' };
+}
+
+// ------------------------------------------------------------- new pass
+
+/** The New pass form: what was typed comes back on a refusal, and a receipt already uploaded is kept. */
+export interface NewPassState {
+  error?: string;
+  values?: Record<string, string>;
+  receipt?: { id: string; contentType: string; sizeBytes: number };
+}
+
+const PASS_FIELDS = ['holderName', 'phone', 'email', 'plate', 'vehicleCategoryId', 'customerCategoryId', 'months', 'amount'];
+
+export async function createPass(previous: NewPassState, form: FormData): Promise<NewPassState> {
+  const values = Object.fromEntries(PASS_FIELDS.map((k) => [k, text(form, k)]));
+  let receipt = previous.receipt;
+  const refuse = (error: string): NewPassState => ({ error, values, receipt });
+
+  const amountKobo = koboFromNaira(values.amount);
+  if (amountKobo === null) return refuse(AMOUNT_HELP);
+  if (!/^\d{1,2}$/.test(values.months)) return refuse('Choose a duration.');
+  if (!isId(values.vehicleCategoryId)) return refuse('Choose a vehicle type.');
+  if (!isId(values.customerCategoryId)) return refuse('Choose a customer category.');
+
+  // A new image replaces one uploaded on an earlier attempt; with none, the earlier one is used.
+  const file = form.get('receipt');
+  if (file instanceof File && file.size > 0) {
+    if (file.size > RECEIPT_MAX_BYTES) return refuse(`The receipt image is ${sizeLabel(file.size)}; at most 5 MB.`);
+    const data = new Uint8Array(await file.arrayBuffer());
+    const type = sniffReceipt(data);
+    if (!type) return refuse('The receipt must be a JPEG or PNG image (a photo or a scan). Other files are refused.');
+    const uploaded = await api<{ id: string; contentType: string; sizeBytes: number }>('/admin/pass-receipts', {
+      method: 'POST',
+      bytes: { data, contentType: type },
+    });
+    if (!uploaded.ok) return refuse(uploaded.message);
+    receipt = uploaded.data;
+  }
+
+  const created = await api<PassView>('/admin/passes', {
+    method: 'POST',
+    body: {
+      holderName: values.holderName,
+      phone: values.phone,
+      email: values.email,
+      plate: values.plate,
+      vehicleCategoryId: values.vehicleCategoryId,
+      customerCategoryId: values.customerCategoryId,
+      months: Number(values.months),
+      amountKobo,
+      ...(receipt ? { receiptFileId: receipt.id } : {}),
+    },
+  });
+  if (!created.ok) return { error: created.message, values, receipt };
+  refresh();
+  redirect(`/passes/${created.data.id}`);
+}
+
+// ------------------------------------------------------------- one pass
+
+export async function setPeriodAmount(_p: ActionState, form: FormData): Promise<ActionState> {
+  const passId = text(form, 'passId');
+  const periodId = text(form, 'periodId');
+  if (!isId(passId) || !isId(periodId)) return { error: 'Unknown pass.' };
+  const amountKobo = koboFromNaira(text(form, 'amount'));
+  if (amountKobo === null) return { error: AMOUNT_HELP };
+  const result = await api(`/admin/passes/${passId}/periods/${periodId}`, { method: 'PATCH', body: { amountKobo } });
+  if (!result.ok) return { error: result.message };
+  refresh(passId);
+  return { saved: `Amount set to ${naira(amountKobo)}.` };
+}
+
+/**
+ * "Confirm ₦N cash received". The idempotency key was made when the page was
+ * drawn, so a double click sends the same key twice and the backend records
+ * one payment.
+ */
+export async function confirmPassCash(_p: ActionState, form: FormData): Promise<ActionState> {
+  const passId = text(form, 'passId');
+  const periodId = text(form, 'periodId');
+  const idempotencyKey = text(form, 'idempotencyKey');
+  if (!isId(passId) || !isId(periodId)) return { error: 'Unknown pass.' };
+  const result = await api<{ created: boolean; pass: PassView }>(`/admin/passes/${passId}/periods/${periodId}/cash`, {
+    method: 'POST',
+    body: { idempotencyKey },
+  });
+  if (!result.ok) return { error: result.message };
+  refresh(passId);
+  // The page drops its cash form once the period is paid: it shows what was recorded instead.
+  const period = result.data.pass.periods.find((x) => x.id === periodId);
+  redirect(`/passes/${passId}?cash=${period?.seq ?? 0}${result.data.created ? '' : '&again=1'}`);
+}
+
+export async function openRenewal(_p: ActionState, form: FormData): Promise<ActionState> {
+  const passId = text(form, 'passId');
+  if (!isId(passId)) return { error: 'Unknown pass.' };
+  const months = text(form, 'months');
+  if (!/^\d{1,2}$/.test(months)) return { error: 'Choose a duration.' };
+  const amountKobo = koboFromNaira(text(form, 'amount'));
+  if (amountKobo === null) return { error: AMOUNT_HELP };
+  const result = await api(`/admin/passes/${passId}/renewals`, { method: 'POST', body: { months: Number(months), amountKobo } });
+  if (!result.ok) return { error: result.message };
+  refresh(passId);
+  return { saved: `Renewal for ${monthsLabel(Number(months))} at ${naira(amountKobo)} is waiting for payment. Its dates are set when it is paid.` };
+}
+
+export async function cancelPass(_p: ActionState, form: FormData): Promise<ActionState> {
+  const passId = text(form, 'passId');
+  if (!isId(passId)) return { error: 'Unknown pass.' };
+  const result = await api(`/admin/passes/${passId}/cancel`, { method: 'POST', body: { reason: text(form, 'reason') } });
+  if (!result.ok) return { error: result.message };
+  refresh(passId);
+  return { saved: 'Pass cancelled. The plate is free again.' };
+}
+
+/**
+ * One sticker print: the backend counts it and audits it (never the token).
+ * The answer goes straight to the print page's state, which drops the token
+ * once the sticker is printed or the page is closed. It is never put in a URL,
+ * a cookie, browser storage or a log, and its backend answer is no-store.
+ */
+export async function printSticker(passId: string): Promise<{ ok: true; sticker: Sticker } | { ok: false; error: string }> {
+  if (!isId(passId)) return { ok: false, error: 'Unknown pass.' };
+  const result = await api<Sticker>(`/admin/passes/${passId}/sticker`, { method: 'POST' });
+  if (!result.ok) return { ok: false, error: result.message };
+  revalidatePath(`/passes/${passId}`);
+  return { ok: true, sticker: result.data };
+}

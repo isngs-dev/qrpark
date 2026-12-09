@@ -84,6 +84,19 @@ is added without being listed there.
 | `GET /admin/audit` | | yes | | | |
 | `GET /admin/payments/attention` | | yes | | | |
 | `POST /admin/payments/:id/attention-handled` | | yes | | | |
+| `GET /admin/customer-categories` | | yes | | | |
+| `POST /admin/customer-categories` | | yes | | | |
+| `PATCH /admin/customer-categories/:id` | | yes | | | |
+| `POST /admin/pass-receipts` | | yes | | | |
+| `GET /admin/passes` | | yes | | | |
+| `POST /admin/passes` | | yes | | | |
+| `GET /admin/passes/:id` | | yes | | | |
+| `GET /admin/passes/:id/receipt` | | yes | | | |
+| `POST /admin/passes/:id/renewals` | | yes | | | |
+| `PATCH /admin/passes/:id/periods/:periodId` | | yes | | | |
+| `POST /admin/passes/:id/periods/:periodId/cash` | | yes | | | |
+| `POST /admin/passes/:id/cancel` | | yes | | | |
+| `POST /admin/passes/:id/sticker` | | yes | | | |
 
 The old `POST /payments` (a payment that created the ticket) is gone since
 Sprint R.
@@ -248,6 +261,9 @@ PAY-2 adds two read-only fields, from the environment: `paymentProvider`
 TRANSFER-1 adds `transferWindowMinutes` (default 15): the payment window for
 a Monnify payment (card or transfer); `paymentWindowMinutes` stays Paystack's.
 
+PASS-1 adds `passMinAmountKobo` (default `null`, off): the lowest amount an
+admin may type for a pass period.
+
 ### `GET /admin/settings` → 200
 
 ### `PATCH /admin/settings` → 200
@@ -262,6 +278,7 @@ Any of:
 - There is no validity setting: a ticket is valid on its day of issue. `validityHours` is refused (400).
 - `paymentWindowMinutes`: integer 1–30. How long a PENDING Paystack payment blocks its operator.
 - `transferWindowMinutes` (TRANSFER-1): integer 5–40. The same for a PENDING Monnify payment (card or transfer).
+- `passMinAmountKobo` (PASS-1): a whole number of kobo, 1 to 2 147 483 647, or `null` to turn the minimum off.
 - `paystackMode` is not accepted (400).
 - `receiptOrgName` (the ticket's brand line), `receiptContactLine` (the line beneath): up to 120 characters; `null` or `""` clears.
 - Audited: `SETTINGS_CHANGED` with `{ field: { from, to } }` for each field that changed.
@@ -735,6 +752,11 @@ Monnify dashboard).
 `handled` is `{ "at": "...", "by": "...", "note": "..." | null }` once marked.
 No token, checkout link or Monnify answer is ever in a row.
 
+PASS-1: a pass payment is listed too, with `ticketNumber` and `booth` `null`
+and `pass` `{ "id", "plate", "holderName", "periodSeq" }` (`null` for a ticket
+payment). Reason `PASS_CANCELLED`: Monnify confirmed a payment for a pass
+cancelled meanwhile; never PAID; refund it in the Monnify dashboard.
+
 ### `POST /admin/payments/:id/attention-handled` → 200
 
 Body `{ "note": "..." }` (optional, at most 500 characters). Records that the
@@ -743,6 +765,178 @@ money was settled or refunded off-system: writes only the handled time
 (the database refuses that). Audited: `PAYMENT_ATTENTION_HANDLED`
 `{ reference, reason, note }`. **404** for an unknown or malformed id or a
 payment not on the list; **409** once handled. Response `{ "id": "uuid", "handledAt": "..." }`.
+
+---
+
+## Admin: passes (PASS-1, ADMIN only)
+
+Passes are created, paid for in cash and printed in the Admin Portal
+(`docs/pass-flow.md`; CLAUDE.md `### Passes`). Every route is ADMIN only
+(403 for every other role, 401 without a token). Every write locks the pass
+row first; the database backs every rule (`docs/schema.md`, 0009). A pass QR
+token appears in ONE answer only (the sticker) and is never logged or
+audited. Amounts are whole kobo typed by the admin; an app never sends one.
+
+### Customer categories
+
+#### `GET /admin/customer-categories` → 200
+
+`[ { "id", "code", "name", "allowedMonths": [1, 3, 6, 12], "receiptRequired": false, "isActive": true, "createdAt", "updatedAt" } ]`,
+active first, then by name.
+
+#### `POST /admin/customer-categories` → 201
+
+`{ "code": "REGULAR", "name": "Regular user", "allowedMonths": [1, 3, 6, 12], "receiptRequired": false }`.
+`code` as a vehicle category's (upper case); `name` 1–60 characters;
+`allowedMonths` 1–12 distinct whole numbers from 1 to 24 (sorted on save).
+**409** for a code already used. Audited `CUSTOMER_CATEGORY_CREATED`
+`{ code, name, allowedMonths: "1, 3, 6, 12", receiptRequired }`.
+
+#### `PATCH /admin/customer-categories/:id` → 200
+
+Any of `name`, `allowedMonths`, `receiptRequired`, `isActive`. Passes already
+created keep what they were created with. **400** when nothing changes.
+Audited `CUSTOMER_CATEGORY_UPDATED` `{ code, field: { from, to } }`.
+
+### Receipt images
+
+#### `POST /admin/pass-receipts` → 201
+
+The image ITSELF is the request body (not JSON, not a form), any
+`Content-Type`: the type is decided from the leading bytes, JPEG
+(`FF D8 FF`) or PNG (`89 50 4E 47 0D 0A 1A 0A`) only, else **400**. At most
+5 MB (5 242 880 bytes), else **413**. The original bytes are kept, written
+once to the private receipts directory under a new id, with their SHA-256.
+Response `{ "id": "uuid", "contentType": "image/png", "sizeBytes": 12345, "uploadedAt": "..." }`.
+Audited `PASS_RECEIPT_UPLOADED` `{ contentType, sizeBytes }`. The id is then
+sent as `receiptFileId` when creating the pass.
+
+#### `GET /admin/passes/:id/receipt` → 200, the image
+
+Headers: `Content-Type` (the stored type), `X-Content-Type-Options: nosniff`,
+`Content-Disposition: attachment; filename="receipt-<PLATE>.<jpg|png>"`,
+`Cache-Control: no-store`, `Content-Security-Policy: default-src 'none'; sandbox`.
+The file's SHA-256 is checked on every read: a missing or damaged file is
+**500** ("Restore it from the backup"), never served. **404** for a pass
+without a receipt. EVERY view is audited: `PASS_RECEIPT_VIEWED` `{ plate }`.
+
+### Passes
+
+A pass view (no token, no receipt bytes):
+
+```json
+{ "id": "uuid", "holderName": "Ada Obi", "phone": "+2348012345678", "email": "ada@example.com",
+  "plate": "ABC 123", "vehicleCategory": { "id", "code": "CAR", "name": "Car" },
+  "customerCategory": { "id", "code": "REGULAR", "name": "Regular user" }, "allowedMonths": [1, 3, 6, 12],
+  "hasReceipt": false, "state": "UNPAID", "today": "2026-12-09", "validUntil": null,
+  "sticker": null,
+  "awaitingPayment": { "periodId": "uuid", "seq": 1, "months": 1, "amountKobo": 1500000, "amountFrozen": false },
+  "periods": [ { "id", "seq": 1, "months": 1, "amountKobo": 1500000, "status": "UNPAID", "startDate": null, "endDate": null,
+                 "createdAt", "createdBy": "Admin", "paid": null } ],
+  "createdAt", "createdBy": "Admin", "cancelled": null, "canCancel": true }
+```
+
+- `state`: `UNPAID` (never paid), `ACTIVE` (a paid or imported period covers
+  `today`, the Lagos date on the database clock), `EXPIRED`, `CANCELLED`.
+  `validUntil`: the latest paid end date (YYYY-MM-DD, Lagos).
+- `sticker`: `null` until the first payment (no QR); then
+  `{ "printed": false, "printCount": 0, "firstPrintedAt": null }`.
+- `awaitingPayment`: the period waiting for payment (the first, or a
+  renewal), or `null`. `amountFrozen`: a payment exists for it.
+- `periods[].paid`: `{ "method": "CASH", "paidAt", "by": "Admin" }` once PAID.
+- `cancelled`: `{ "at", "by", "reason" }`. `canCancel`: no paid period and
+  no SUCCESS or PENDING payment.
+
+#### `GET /admin/passes?state=all|unpaid|sticker|active|expiring|expired|cancelled&q=...` → 200
+
+Newest first, at most 1000; the views without `periods`. `sticker`: paid,
+sticker not printed yet. `expiring`: active, valid until within 7 days. `q`
+matches the plate typed any way ("abc-123" finds "ABC 123"), the name, or
+the phone (4+ digits).
+
+#### `GET /admin/passes/:id` → 200
+
+The view. **404** for an unknown or malformed id.
+
+#### `POST /admin/passes` → 201
+
+```json
+{ "holderName": "Ada Obi", "phone": "+234 801 234 5678", "email": "Ada@Example.com", "plate": "abc-123",
+  "vehicleCategoryId": "uuid", "customerCategoryId": "uuid", "months": 1, "amountKobo": 1500000,
+  "receiptFileId": "uuid" }
+```
+
+Saved UNPAID with period 1, no QR. **400**: a field malformed; an inactive
+category; `months` not one the category allows; `amountKobo` not a whole
+number from 1 to 2 147 483 647, or below the minimum (`passMinAmountKobo`)
+when it is on; no `receiptFileId` for a category that requires one.
+**409**: the plate already has a pass not cancelled ("Renew that pass
+instead"; also when two creates race: the database decides), or the receipt
+is already attached to another pass. Audited `PASS_CREATED`
+`{ plate, holderName, customerCategory, months, amountKobo }` and
+`PASS_AMOUNT_SET` `{ plate, periodSeq: 1, amountKobo }`.
+
+#### `POST /admin/passes/:id/renewals` → 201
+
+`{ "months": 3, "amountKobo": 4000000 }`. A new UNPAID period; its dates are
+set when it is paid (the day after the latest end date, or the day it is
+paid if later). **409**: the first period is not paid yet, a renewal is
+already waiting, or the pass is cancelled. Audited `PASS_RENEWAL_OPENED` and
+`PASS_AMOUNT_SET`. Returns the view.
+
+#### `PATCH /admin/passes/:id/periods/:periodId` → 200
+
+`{ "amountKobo": 1200000 }`: change the amount of the period waiting for
+payment. **409** once any payment exists for it ("frozen"; the database
+refuses it too). Audited `PASS_AMOUNT_SET` `{ plate, periodSeq, amountKobo: { from, to } }`.
+
+#### `POST /admin/passes/:id/periods/:periodId/cash` → 201 (new) or 200 (repeat of the same key)
+
+`{ "idempotencyKey": "8-100 of A-Z a-z 0-9 _ -" }`: "Confirm ₦N cash received"
+by the signed-in ADMIN (the only cash an admin confirms). A CASH SUCCESS
+payment of the period's amount, no booth, `device_ref` from `X-Device-Id`
+or `admin-portal`; the period becomes PAID and the DATABASE sets its dates;
+the pass's first payment also issues its QR. A repeat with the same key gets
+`{ "created": false, "pass": ... }` and writes nothing; another key for a
+paid period gets **409**. **409** too while an online payment for the
+period is in progress, or for a cancelled pass. Audited
+`PASS_CASH_CONFIRMED` `{ plate, periodSeq, amountKobo, startDate, endDate }`.
+Response `{ "created": true, "pass": { view } }`.
+
+#### `POST /admin/passes/:id/cancel` → 200
+
+`{ "reason": "Wrong plate typed" }` (1–200 characters). Only while the pass
+has no paid period and no SUCCESS or PENDING payment (ABANDONED and FAILED
+are fine); else **409**. The plate is free again. A payment Monnify confirms
+later for a cancelled pass is recorded and goes to the attention list
+(`PASS_CANCELLED`), never PAID. Audited `PASS_CANCELLED` `{ plate, reason }`.
+
+#### `POST /admin/passes/:id/sticker` → 200
+
+What the sticker print page needs. **409** for a pass never paid ("no
+sticker until its payment is confirmed"; the answer has no token) or
+cancelled. Each call is one print: the print count goes up.
+`Cache-Control: no-store`.
+
+```json
+{ "token": "43 base64url characters", "holderName": "Ada Obi", "plate": "ABC 123",
+  "vehicleCategory": "Car", "customerCategory": "Regular user", "validUntil": "2027-01-08",
+  "printCount": 1, "brandLine": "...", "contactLine": "..." }
+```
+
+A reprint or a renewal gives the SAME token. Audited `PASS_STICKER_PRINTED`
+`{ plate, printCount }` (never the token).
+
+### Pass payments in the rest of the system (PASS-1)
+
+- Pass payments are Monnify (PASS-2) or an admin's cash, never the booth's.
+  Until PASS-2, ticket settlement, the sweep, the delayed check and the late
+  check leave them alone (tested).
+- `GET /admin/payments/attention` lists pass payments too: `ticketNumber` and
+  `booth` are `null`, and `pass` is `{ "id", "plate", "holderName", "periodSeq" }`
+  (`null` for a ticket payment).
+- `GET /admin/reports/finance` keeps every ticket figure as it was and adds
+  `passes` (a split), `passCashByAdmin` and `combined`.
 
 ---
 
@@ -987,6 +1181,18 @@ are never SUCCESS, so never in any figure here.
                    "booth": { ... }, "operator": { ... } } ] }
 ```
 
+PASS-1: every figure above is TICKETS only (as before). Passes are summed
+separately, with the same range:
+
+```json
+{ "passes": { "cash": { ... }, "card": { ... }, "transfer": { ... }, "total": { ... } },
+  "passCashByAdmin": [ { "admin": { "id": "uuid", "label": "Admin" }, "cash": { "count": 3, "kobo": 4500000 } } ],
+  "combined": { "count": 15, "kobo": 5340000 } }
+```
+
+`combined` is tickets' `total.total` plus `passes.total`, in whole kobo. No
+pass payment is in `byBooth`, `byOperator`, `byDay`, the analytics or the CSV.
+
 PAY-2: each duplicate and cancelled row names its `provider`; the note and
 the CSV's forced-cancel note name that gateway ("refund it in the Monnify
 dashboard" for a Monnify duplicate). `paystackPaidAt` is null for Monnify.
@@ -1061,7 +1267,7 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `CATEGORY_CREATED` | code, name, priceKobo |
 | `CATEGORY_UPDATED` | code, name, isActive |
 | `CATEGORY_PRICE_CHANGED` | code, priceKobo |
-| `SETTINGS_CHANGED` | displayName, paymentWindowMinutes, receiptOrgName, receiptContactLine |
+| `SETTINGS_CHANGED` | displayName, paymentWindowMinutes, transferWindowMinutes (TRANSFER-1; shown since PASS-1), receiptOrgName, receiptContactLine, passMinAmountKobo (PASS-1) |
 | `GATE_CREATED` | code, name, direction |
 | `GATE_UPDATED` | code, name, isActive |
 | `USER_CREATED` | username, role, gateCode |
@@ -1072,6 +1278,16 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `PAYMENT_CASH_CONFIRMED` | ticketNumber, amountKobo (**not** the payment reference) |
 | `PAYMENT_CANCELLED` | ticketNumber, forced |
 | `LOGIN_THROTTLED` | scope (`pair`, `user` or `ip`), failures, windowMinutes, blockedSeconds. `actor` is null |
+| `PAYMENT_ATTENTION_HANDLED` | reference, reason, note (TRANSFER-1; shown since PASS-1) |
+| `CUSTOMER_CATEGORY_CREATED` / `_UPDATED` | code, name, allowedMonths (as text "1, 3, 6, 12"), receiptRequired (UPDATED: also isActive) |
+| `PASS_RECEIPT_UPLOADED` | contentType, sizeBytes |
+| `PASS_RECEIPT_VIEWED` | plate |
+| `PASS_CREATED` | plate, holderName, customerCategory, months, amountKobo |
+| `PASS_AMOUNT_SET` | plate, periodSeq, amountKobo (a change as from/to) |
+| `PASS_RENEWAL_OPENED` | plate, periodSeq, months, amountKobo |
+| `PASS_CASH_CONFIRMED` | plate, periodSeq, amountKobo, startDate, endDate (**not** the payment reference) |
+| `PASS_STICKER_PRINTED` | plate, printCount (**never** the QR token) |
+| `PASS_CANCELLED` | plate, reason |
 
 CSV columns: `Time (Lagos), Action, By, Details` (the allowed fields as
 `field: value; field: from -> to`).

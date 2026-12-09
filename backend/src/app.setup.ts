@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { json, type NextFunction, type Request, type Response } from 'express';
+import { json, raw, type NextFunction, type Request, type Response } from 'express';
+import { RECEIPT_MAX_BYTES } from './passes/pass-rules';
 
 /** Express's default JSON limit, kept. */
 const JSON_LIMIT = '100kb';
@@ -27,6 +28,23 @@ export function configureApp(app: INestApplication): void {
   // bytes on req.rawBody, as Nest's rawBody option does, because the Paystack
   // signature is checked over them. Nest's parser then sees the body already
   // read and skips it.
+  // PASS-1: a receipt image is uploaded as the raw body, whatever its declared
+  // type (the type is decided from its leading bytes), 5 MB at most. Only
+  // this path; everything else stays JSON.
+  const receipt = raw({ type: () => true, limit: RECEIPT_MAX_BYTES });
+  express.use('/admin/pass-receipts', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method !== 'POST') return next();
+    receipt(req, res, (error?: unknown) => {
+      if (!error) return next();
+      const status = (error as { status?: number }).status ?? 400;
+      res.status(status).json({
+        statusCode: status,
+        message: status === 413 ? 'A receipt image is at most 5 MB' : 'The image could not be read',
+        error: status === 413 ? 'Payload Too Large' : 'Bad Request',
+      });
+    });
+  });
+
   const parse = json({
     limit: JSON_LIMIT,
     verify: (req, _res, buf) => {

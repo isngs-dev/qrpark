@@ -38,6 +38,10 @@ Thumbs.db
 
 # Raw evidence for the review room. Kept locally, never committed.
 .evidence/
+
+# PASS-1: pass receipt images (RECEIPTS_DIR; the development default is
+# backend/data/receipts). Private customer documents: never committed.
+backend/data/
 # Vendor SDKs (Nexgo .aar): never in the repo, referenced by path only
 *.aar
 # Vendor SDK jars (Morefun YSDK): never in the repo, referenced by path only

@@ -28,6 +28,8 @@ export interface Settings {
   transferWindowMinutes: number;
   receiptOrgName: string | null;
   receiptContactLine: string | null;
+  /** PASS-1: the lowest amount an admin may type for a pass period; null when the minimum is off. */
+  passMinAmountKobo: number | null;
   updatedAt: string;
   /** Read-only, from the backend's environment: "test" or "not configured". */
   paystackMode: string;

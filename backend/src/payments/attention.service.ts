@@ -55,6 +55,8 @@ export class AttentionService {
         attentionNote: true,
         attentionResolvedBy: { select: { name: true, deletedAt: true } },
         ticket: { select: { ticketNumber: true } },
+        // PASS-1: a pass payment (no ticket, no booth) shows its pass instead.
+        passPeriod: { select: { seq: true, pass: { select: { id: true, plate: true, holderName: true } } } },
         gate: { select: { code: true, name: true } },
         operator: { select: { name: true, deletedAt: true } },
       },
@@ -62,7 +64,10 @@ export class AttentionService {
     return rows.map((r) => ({
       id: r.id,
       reference: r.reference,
-      ticketNumber: r.ticket.ticketNumber,
+      ticketNumber: r.ticket?.ticketNumber ?? null,
+      pass: r.passPeriod
+        ? { id: r.passPeriod.pass.id, plate: r.passPeriod.pass.plate, holderName: r.passPeriod.pass.holderName, periodSeq: r.passPeriod.seq }
+        : null,
       method: r.method,
       provider: r.provider,
       status: r.status,
@@ -72,7 +77,7 @@ export class AttentionService {
       text: ATTENTION_TEXT[r.attentionReason!],
       reportedAt: r.attentionAt,
       amountReceivedKobo: r.attentionAmountPaidKobo,
-      booth: { code: r.gate.code, name: r.gate.name },
+      booth: r.gate ? { code: r.gate.code, name: r.gate.name } : null,
       operator: personLabel(r.operator.name, r.operator.deletedAt),
       countedAsRevenue: false as const,
       handled: r.attentionResolvedAt

@@ -18,6 +18,10 @@ export const metadata = { title: 'Finance · QR Parking Admin' };
  * UI-1: the analytics. Key figures against the period just before, the trend
  * in the backend's buckets, the hour of day and the vehicle types, all summed
  * by the backend; charts.tsx draws them.
+ *
+ * PASS-1: every figure above is TICKETS. Pass payments are summed by the
+ * backend separately ("Tickets and passes", with the combined total), and the
+ * pass cash each admin confirmed in the portal has its own table.
  */
 export default async function FinancePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const input = await searchParams;
@@ -82,7 +86,8 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
         <>
           A payment counts on the Lagos day it was recorded as paid (not the day its ticket was issued). Only successful payments are
           revenue. Cash is what the booth operator confirmed; the system cannot see the cash itself, so compare the cash per booth
-          and per operator below with the cash counted.
+          and per operator below with the cash counted. These figures are tickets; passes are shown separately further down, with
+          the combined total.
         </>
       }
     >
@@ -128,6 +133,34 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
       <Block title="By operator" aside="Who confirmed each payment">
         {r.byOperator.length === 0 ? <Empty>No payment in the range.</Empty> : (
           <TableWrap>{head('Operator', true)}<tbody>{r.byOperator.map((o, i) => <Tr key={o.operator.id}><Td>{o.operator.label}</Td>{cells(o)}{opShare(i)}</Tr>)}</tbody></TableWrap>
+        )}
+      </Block>
+
+      <Block title="Tickets and passes" aside="Passes are never in a ticket figure; the combined total is the backend's">
+        <TableWrap>
+          {head('')}
+          <tbody>
+            <Tr><Td>Tickets</Td>{cells(r.total)}</Tr>
+            <Tr><Td>Passes</Td>{cells(r.passes)}</Tr>
+            <Tr>
+              <Td><span className="font-semibold">Combined total</span> <span className="text-ink-soft">({r.combined.count} payments)</span></Td>
+              <Td variant="amount">{''}</Td><Td variant="amount">{''}</Td><Td variant="amount">{''}</Td><Td variant="amount">{''}</Td><Td variant="amount">{''}</Td><Td variant="amount">{''}</Td>
+              <Td variant="amount"><span className="font-semibold">{naira(r.combined.kobo)}</span></Td>
+            </Tr>
+          </tbody>
+        </TableWrap>
+      </Block>
+
+      <Block title="Pass cash by admin" aside="Cash each admin confirmed for passes in the portal: compare with the cash each one handed in">
+        {r.passCashByAdmin.length === 0 ? <Empty>No pass cash in the range.</Empty> : (
+          <TableWrap>
+            <thead><tr><Th>Admin</Th><Th align="right">Cash payments</Th><Th align="right">Cash</Th></tr></thead>
+            <tbody>
+              {r.passCashByAdmin.map((a) => (
+                <Tr key={a.admin.id}><Td>{a.admin.label}</Td><Td variant="amount">{a.cash.count}</Td><Td variant="amount">{naira(a.cash.kobo)}</Td></Tr>
+              ))}
+            </tbody>
+          </TableWrap>
         )}
       </Block>
 

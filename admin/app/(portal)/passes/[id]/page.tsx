@@ -1,0 +1,174 @@
+import Link from 'next/link';
+import { randomUUID } from 'node:crypto';
+import { lagosTime, naira } from '@/lib/config-types';
+import { getPass } from '@/lib/passes';
+import { PASS_STATE_LABELS, PASS_STATE_TONES, monthsLabel } from '@/lib/passes-types';
+import { dayLabel, METHOD_LABELS } from '@/lib/reports-types';
+import { Refused } from '../../report-frame';
+import { Card } from '../../settings/form-bits';
+import { Pill, TableWrap, Td, Th, Tr } from '../../ui';
+import { AmountForm, CancelForm, CashForm, RenewForm } from './pass-forms';
+
+export const metadata = { title: 'Pass · QR Parking Admin' };
+
+/**
+ * PASS-1: one pass. Written new. Holder details (phone and email for admins
+ * only), the receipt as an audited download, the periods, and the actions the
+ * pass allows now: change the amount until a payment exists, confirm cash,
+ * print the sticker once paid, renew, or cancel while nothing was ever paid.
+ * The backend decides every one again; this page only offers them.
+ */
+export default async function PassPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const { id } = await params;
+  const input = await searchParams;
+  const result = await getPass(id);
+  if (!result.ok) return <Refused message={result.message} />;
+  const p = result.data;
+  const waiting = p.awaitingPayment;
+  const firstPaid = p.periods.some((x) => x.status !== 'UNPAID');
+  // One key per drawing of this page: a double click sends it twice, and the backend records one payment.
+  const cashKey = randomUUID();
+  // After "Confirm cash": the period just recorded, from the backend's own answer.
+  const recorded = typeof input.cash === 'string' ? p.periods.find((x) => String(x.seq) === input.cash && x.paid) : undefined;
+
+  return (
+    <>
+      <p className="mb-1 text-sm"><Link href="/passes" className="text-ink-soft underline">Passes</Link></p>
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <h1 className="font-display text-[21px] font-bold text-ink">{p.holderName}</h1>
+        <span className="rounded-md border border-line px-2 py-0.5 font-mono text-sm">{p.plate}</span>
+        <Pill tone={PASS_STATE_TONES[p.state]}>{PASS_STATE_LABELS[p.state]}</Pill>
+        <span className="text-sm text-ink-soft">
+          {p.validUntil ? `Valid until ${dayLabel(p.validUntil)}` : 'No paid period yet'} · today is {dayLabel(p.today)} (Lagos)
+        </span>
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-2">
+        <Card title="Holder and vehicle" description="Phone, email and the receipt are for admins only.">
+          <dl className="grid grid-cols-[9rem_1fr] gap-y-1.5 text-sm">
+            <dt className="text-ink-soft">Phone</dt><dd>{p.phone}</dd>
+            <dt className="text-ink-soft">Email</dt><dd>{p.email ?? '—'}</dd>
+            <dt className="text-ink-soft">Customer category</dt><dd>{p.customerCategory.name}</dd>
+            <dt className="text-ink-soft">Vehicle type</dt><dd>{p.vehicleCategory.name}</dd>
+            <dt className="text-ink-soft">Created</dt><dd>{lagosTime(p.createdAt)} by {p.createdBy}</dd>
+            <dt className="text-ink-soft">Receipt</dt>
+            <dd>
+              {p.hasReceipt ? (
+                <a href={`/receipts/${p.id}`} className="text-accent underline">Download receipt image</a>
+              ) : (
+                <span className="text-ink-soft">None (not needed for this category)</span>
+              )}
+              {p.hasReceipt ? <span className="ml-2 text-xs text-ink-soft">every download is in the audit log</span> : null}
+            </dd>
+          </dl>
+        </Card>
+
+        <Card title="Sticker" description="One QR for the life of the pass: a reprint or a renewal prints the same QR.">
+          {p.state === 'CANCELLED' ? (
+            <p className="text-sm text-ink-soft">This pass is cancelled: no sticker.</p>
+          ) : p.sticker === null ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" disabled className="rounded-md bg-ink px-3 py-1.5 text-sm font-medium text-paper opacity-50">Print sticker</button>
+              <span className="text-sm text-ink-soft">No sticker until the first payment is confirmed.</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <Link href={`/passes/${p.id}/sticker`} className="rounded-md bg-ink px-3 py-1.5 text-sm font-medium text-paper">
+                {p.sticker.printed ? 'Reprint sticker' : 'Print sticker'}
+              </Link>
+              <span className="text-sm text-ink-soft">
+                {p.sticker.printed ? `Printed ${p.sticker.printCount} time${p.sticker.printCount === 1 ? '' : 's'}, first ${lagosTime(p.sticker.firstPrintedAt)}` : 'Paid: not printed yet.'}
+              </span>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      {recorded ? (
+        <div role="status" className="mt-5 rounded-md bg-good-wash px-4 py-3 text-sm text-good">
+          {input.again === '1' ? 'Already recorded (the same confirmation arrived twice; nothing new was written): ' : 'Recorded: '}
+          {naira(recorded.amountKobo)} {(METHOD_LABELS[recorded.paid?.method ?? ''] ?? '').toLowerCase()} for {monthsLabel(recorded.months)}, valid{' '}
+          {dayLabel(recorded.startDate ?? '')} to {dayLabel(recorded.endDate ?? '')}.
+          {p.sticker && !p.sticker.printed ? ' The sticker can be printed now.' : ''}
+        </div>
+      ) : null}
+
+      {p.cancelled ? (
+        <div className="mt-5 rounded-md bg-bad-wash px-4 py-3 text-sm text-bad">
+          Cancelled {lagosTime(p.cancelled.at)} by {p.cancelled.by}: {p.cancelled.reason}. The plate is free for a new pass.
+        </div>
+      ) : null}
+
+      {waiting && p.state !== 'CANCELLED' ? (
+        <div className="mt-5">
+          <Card
+            title={waiting.seq === 1 ? 'Waiting for payment' : `Renewal waiting for payment (period ${waiting.seq})`}
+            description={
+              waiting.seq === 1
+                ? 'The pass starts on the day its payment is confirmed (Lagos), and gets its QR then.'
+                : 'Its dates are set when it is paid: the day after the current end date, or the day it is paid if that is later.'
+            }
+          >
+            <p className="mb-4 text-sm">
+              {monthsLabel(waiting.months)} · <span className="font-mono font-semibold">{naira(waiting.amountKobo)}</span>
+              {waiting.amountFrozen ? <span className="ml-2 text-xs text-ink-soft">(fixed: a payment exists for it)</span> : null}
+            </p>
+            <div className="grid gap-5 md:grid-cols-2">
+              <CashForm passId={p.id} periodId={waiting.periodId} amountLabel={naira(waiting.amountKobo)} idempotencyKey={cashKey} />
+              {waiting.amountFrozen ? null : <AmountForm passId={p.id} periodId={waiting.periodId} />}
+            </div>
+          </Card>
+        </div>
+      ) : null}
+
+      {!waiting && firstPaid && p.state !== 'CANCELLED' ? (
+        <div className="mt-5">
+          <Card title="Renew" description="A new period, paid like the first. The same QR stays valid; nothing needs reprinting.">
+            <RenewForm passId={p.id} allowedMonths={p.allowedMonths} />
+          </Card>
+        </div>
+      ) : null}
+
+      <div className="mt-5">
+        <Card title="Periods" description="Dates are Lagos calendar dates, set by the database when the payment was confirmed.">
+          <TableWrap>
+            <thead>
+              <tr><Th>#</Th><Th>Duration</Th><Th align="right">Amount</Th><Th>From</Th><Th>To</Th><Th>Paid</Th><Th>Opened</Th></tr>
+            </thead>
+            <tbody>
+              {p.periods.map((x) => (
+                <Tr key={x.id}>
+                  <Td>{x.seq}</Td>
+                  <Td>{monthsLabel(x.months)}</Td>
+                  <Td variant="amount">{naira(x.amountKobo)}</Td>
+                  <Td>{x.startDate ? dayLabel(x.startDate) : '—'}</Td>
+                  <Td>{x.endDate ? dayLabel(x.endDate) : '—'}</Td>
+                  <Td>
+                    {x.paid ? (
+                      <>{METHOD_LABELS[x.paid.method] ?? x.paid.method}, {lagosTime(x.paid.paidAt)} by {x.paid.by}</>
+                    ) : x.status === 'IMPORTED' ? 'Imported' : <span className="text-pending">not paid</span>}
+                  </Td>
+                  <Td>{lagosTime(x.createdAt)} by {x.createdBy}</Td>
+                </Tr>
+              ))}
+            </tbody>
+          </TableWrap>
+        </Card>
+      </div>
+
+      {p.canCancel ? (
+        <div className="mt-5">
+          <Card title="Cancel this pass" description="Only while nothing was ever paid and no online payment is in progress. The plate becomes free. Audited, with your reason.">
+            <CancelForm passId={p.id} />
+          </Card>
+        </div>
+      ) : null}
+    </>
+  );
+}

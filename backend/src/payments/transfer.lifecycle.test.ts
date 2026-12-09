@@ -287,6 +287,16 @@ test('condition 2 of STEP 2: "handled off-system" on a finished payment writes o
   const audit = await t.prisma.auditLog.findFirst({ where: { action: 'PAYMENT_ATTENTION_HANDLED', targetId: payment.id } });
   assert.ok(audit);
   assert.equal(audit.actorId, t.users.admin.id);
+  // PASS-1 (TRANSFER-1 gap): the audit VIEW shows the reference, the reason and the note.
+  const view = (await admin('GET', '/admin/audit?action=PAYMENT_ATTENTION_HANDLED&pageSize=200')).body as {
+    rows: Array<{ detail: Array<{ field: string; value?: unknown }> }>;
+  };
+  const shown = view.rows.map((r) => r.detail).find((d) => d.some((f) => f.field === 'reference' && f.value === payment.reference));
+  assert.deepEqual(shown, [
+    { field: 'reference', value: payment.reference },
+    { field: 'reason', value: 'PART_PAYMENT' },
+    { field: 'note', value: 'Refunded in the Monnify dashboard' },
+  ]);
 
   assert.equal((await admin('POST', `/admin/payments/${payment.id}/attention-handled`, {})).status, 409);
   const open = (await admin('GET', '/admin/payments/attention')).body as Array<{ id: string }>;
@@ -320,4 +330,9 @@ test('settings: the transfer window is 5-40, editable and audited', async () => 
   assert.equal((ok.body as { transferWindowMinutes: number }).transferWindowMinutes, 20);
   const audit = await t.prisma.auditLog.findFirst({ where: { action: 'SETTINGS_CHANGED' }, orderBy: { occurredAt: 'desc' } });
   assert.ok(JSON.stringify(audit?.detail).includes('transferWindowMinutes'));
+  // PASS-1 (TRANSFER-1 gap): the audit VIEW shows the change as from/to.
+  const view = (await admin('GET', '/admin/audit?action=SETTINGS_CHANGED&pageSize=1')).body as {
+    rows: Array<{ detail: Array<{ field: string; from?: unknown; to?: unknown }> }>;
+  };
+  assert.deepEqual(view.rows[0].detail.find((f) => f.field === 'transferWindowMinutes'), { field: 'transferWindowMinutes', from: 15, to: 20 });
 });

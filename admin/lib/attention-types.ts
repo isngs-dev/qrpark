@@ -7,12 +7,15 @@ import type { PaymentMethod, Provider } from './reports-types';
  * rejected transfer. Never revenue; never PAID. There is no field for a token,
  * a checkout link or Monnify's own answer.
  */
-export type AttentionReason = 'PART_PAYMENT' | 'OVER_PAYMENT' | 'AMOUNT_MISMATCH' | 'UNEXPECTED_METHOD' | 'REVERSED' | 'REJECTED';
+export type AttentionReason = 'PART_PAYMENT' | 'OVER_PAYMENT' | 'AMOUNT_MISMATCH' | 'UNEXPECTED_METHOD' | 'REVERSED' | 'REJECTED' | 'PASS_CANCELLED';
 
 export interface AttentionRow {
   id: string;
   reference: string;
-  ticketNumber: string;
+  /** Null for a pass payment (PASS-1). */
+  ticketNumber: string | null;
+  /** PASS-1: the pass a pass payment is for; null for a ticket payment. */
+  pass: { id: string; plate: string; holderName: string; periodSeq: number } | null;
   method: PaymentMethod;
   provider: Provider;
   status: string;
@@ -23,7 +26,8 @@ export interface AttentionRow {
   text: string;
   reportedAt: string;
   amountReceivedKobo: number | null;
-  booth: { code: string; name: string };
+  /** Null for a pass payment (no booth). */
+  booth: { code: string; name: string } | null;
   operator: string;
   countedAsRevenue: false;
   handled: { at: string; by: string; note: string | null } | null;
@@ -45,6 +49,7 @@ export const ATTENTION_LABELS: Record<AttentionReason, string> = {
   UNEXPECTED_METHOD: 'Method we did not offer',
   REVERSED: 'Reversed',
   REJECTED: 'Transfer rejected',
+  PASS_CANCELLED: 'Pass cancelled before payment',
 };
 
 export const MAX_NOTE = 500;

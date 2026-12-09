@@ -26,8 +26,8 @@ cash or card, exit requires PAID.
 | Site reference | Every table except `site` has `site_id NOT NULL` with a foreign key to `site` (tested) |
 | Foreign keys | A plain foreign key, written "FK → table" below, is named `<table>_<column>_fkey` (Prisma's naming). The two composite keys are named in full |
 | Deletes | `ON DELETE RESTRICT` on every foreign key. Nothing operational is deleted: categories and locations are deactivated, accounts soft-deleted |
-| Rules Prisma cannot express | CHECK constraints, partial unique indexes, `lagos_day_end()` and the triggers are raw SQL in the migrations (`0001_init`, `0003_booth_flow`). Each is named; each has a test in `backend/src/db/constraints.lifecycle.test.ts` or `backend/src/db/tickets-payments.lifecycle.test.ts` |
-| The QR token | Stored only in `ticket.token`. No other table has a column for it; it is never logged |
+| Rules Prisma cannot express | CHECK constraints, partial unique indexes, the functions and the triggers are raw SQL in the migrations (`0001_init`, `0003_booth_flow`, … `0009_passes`). Each is named; each has a test in `backend/src/db/*.lifecycle.test.ts` (passes: `backend/src/db/passes.lifecycle.test.ts`) |
+| The QR token | A ticket's only in `ticket.token`, a pass's only in `pass_token.token` (PASS-1). No other table has a column for either; never logged |
 | **The freeze** | A SUCCESS or DUPLICATE payment never changes status; a PAID ticket never goes back to UNPAID; a VALIDATED ticket never goes back. Deliberate (no refunds, reversals or overrides in release 1). Lifted only by a future migration if Phase 2 adds refunds |
 
 ## Enums
@@ -38,19 +38,24 @@ cash or card, exit requires PAID.
 | `gate_direction` | The kind of location: `ENTRY`, `EXIT`, `BOOTH` |
 | `payment_method` | `CASH`, `CARD`, `TRANSFER`, `ONLINE` (0008, TRANSFER-1). ONLINE: a Monnify payment not yet confirmed (the customer chooses card or transfer on Monnify's checkout); it becomes CARD or TRANSFER once, from Monnify's verify answer, when it is confirmed. A Paystack payment is always CARD |
 | `payment_provider` | `PAYSTACK`, `MONNIFY` (PAY-2). The gateway a payment was started with; set once, for every payment but cash |
-| `payment_attention_reason` | `PART_PAYMENT`, `OVER_PAYMENT`, `AMOUNT_MISMATCH`, `UNEXPECTED_METHOD`, `REVERSED`, `REJECTED` (0008, TRANSFER-1). Why Monnify reports money we did not accept |
+| `payment_attention_reason` | `PART_PAYMENT`, `OVER_PAYMENT`, `AMOUNT_MISMATCH`, `UNEXPECTED_METHOD`, `REVERSED`, `REJECTED` (0008, TRANSFER-1), `PASS_CANCELLED` (0009, PASS-1: confirmed for a pass cancelled meanwhile). Why Monnify reports money we did not accept |
 | `payment_status` | `PENDING`, `SUCCESS`, `FAILED`, `ABANDONED`, `DUPLICATE`. A cash payment is SUCCESS when recorded. DUPLICATE: the payment's gateway confirmed a card payment for a ticket already PAID; terminal, not revenue, refunded in that gateway's dashboard |
 | `ticket_payment_status` | `UNPAID`, `PAID` |
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
 | `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation) |
 | `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND` |
-| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008) |
+| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED` |
+| `pass_period_status` | `UNPAID`, `PAID`, `IMPORTED` (0009, PASS-1; IMPORTED is PASS-IMPORT's). A pass's state is derived: CANCELLED; UNPAID (no paid or imported period); ACTIVE (one covers today's Lagos date); else EXPIRED |
+| `pass_token_reason` | `FIRST_PAYMENT`, `IMPORT`, `REPLACED` (0009; REPLACED is refused by the database) |
+| `stored_file_kind` | `PASS_RECEIPT` (0009) |
 
 ## Functions
 
 | Function | What |
 |---|---|
 | `lagos_day_end(ts timestamptz)` | The start of the next day in Africa/Lagos (UTC+1, no daylight saving) after `ts`. A ticket issued at 23:59:59 Lagos is valid for one second; at 00:00 Lagos it is a new day. Tested at fixed instants |
+| `lagos_date(ts timestamptz)`, `lagos_today()` | 0009. The Africa/Lagos calendar date of an instant (23:30 UTC is already the next day), and today's on the database clock. Tested at fixed instants |
+| `pass_period_end(s date, m int)` | 0009. The last day of a pass period of `m` calendar months starting on `s`: the day before the same day-of-month `m` months later; if that day does not exist, the last day of that month (14 Jan + 1 → 13 Feb; 31 Jan + 1 → 28 Feb 2027, 29 Feb 2028; 1 Jan + 12 → 31 Dec). IMMUTABLE |
 
 ---
 
@@ -77,6 +82,7 @@ One row per site. Edited in the Admin Portal; every change audited
 | transfer_window_minutes | integer | no | 0008, TRANSFER-1. default 15. `site_setting_transfer_window_minutes_check`: 5–40. The same for a Monnify payment (card or transfer): how long it blocks its operator before it is ABANDONED (after a Monnify check). Monnify keeps the transfer account 40 minutes; the late check runs until 45 minutes after creation |
 | receipt_org_name | text | yes | The ticket's brand line. `site_setting_receipt_org_name_check`: 1–120 characters when set (else the display name is printed) |
 | receipt_contact_line | text | yes | The line beneath it. `site_setting_receipt_contact_line_check`: 1–120 characters when set |
+| pass_min_amount_kobo | integer | yes | 0009, PASS-1. The lowest amount an admin may type for a pass period; NULL = off (the default). `site_setting_pass_min_amount_kobo_check`: > 0 when set |
 | updated_at | timestamptz | no | |
 
 There is no validity setting: a ticket is valid on its day of issue
@@ -196,19 +202,22 @@ valid_until)`.
 
 ## payment
 
-One row per payment attempt at a booth; at most one SUCCESS per ticket.
+One row per payment attempt: at a booth for a ticket, or (0009, PASS-1) in the
+Admin Portal for a pass period. At most one SUCCESS per ticket and per pass
+period. Exactly one subject (`payment_one_subject_check`).
 
 | Column | Type | Null | Constraint / note |
 |---|---|---|---|
 | id | uuid | no | PK |
 | site_id | uuid | no | FK → site |
-| ticket_id | uuid | no | The ticket paid for |
+| ticket_id | uuid | yes | The ticket paid for (NOT NULL until 0009). Set if and only if `gate_id` is (`payment_gate_iff_ticket_check`) |
+| pass_period_id | uuid | yes | 0009. The pass period paid for. (pass_period_id, amount_kobo) → pass_period (id, amount_kobo) (`payment_pass_period_id_amount_kobo_fkey`, ON UPDATE RESTRICT): **the amount is the period's**. Never changes (`payment_guard`) |
 | amount_kobo | integer | no | `payment_amount_kobo_check`: > 0. **Equals the ticket's fee snapshot**: (ticket_id, amount_kobo) → ticket (id, fee_kobo) (`payment_ticket_id_amount_kobo_fkey`) |
 | method | payment_method | no | CASH, CARD, TRANSFER, or ONLINE (a Monnify payment not yet confirmed). Changes only ONLINE → CARD or TRANSFER, once, in the update that confirms it (`payment_guard`) |
 | reference | text | no | UNIQUE (`payment_reference_key`). Ours, for cash too; for a card also the gateway's (Paystack's reference, Monnify's `paymentReference`; the webhook idempotency key). Never reused, whatever the provider. `payment_reference_check`: 1–100 characters |
 | idempotency_key | text | no | UNIQUE (`payment_idempotency_key_key`). From the booth app, one per attempt. `payment_idempotency_key_check`: 1–100 characters |
-| operator_id | uuid | no | FK → app_user (payment operator) |
-| gate_id | uuid | no | FK → gate (booth) |
+| operator_id | uuid | no | FK → app_user (the payment operator; for a pass payment an ADMIN, `payment_pass_insert_guard`) |
+| gate_id | uuid | yes | FK → gate (the booth). NULL for a pass payment, which is taken in the portal |
 | device_ref | text | no | The booth app's installation id. `payment_device_ref_check`: 1–64 characters |
 | status | payment_status | no | default PENDING |
 | provider | payment_provider | yes | PAY-2. Card only: the gateway the payment was started with (PAYMENT_PROVIDER at that moment). `payment_provider_iff_not_cash` (0008; was `payment_provider_iff_card`): set if and only if the method is not CASH. Never changes (`payment_guard`). Every confirmation goes through it |
@@ -228,7 +237,11 @@ One row per payment attempt at a booth; at most one SUCCESS per ticket.
 Rules:
 - `payment_one_success_per_ticket`: `UNIQUE (ticket_id) WHERE status = 'SUCCESS'`.
 - `payment_one_pending_per_ticket`: `UNIQUE (ticket_id) WHERE status = 'PENDING'`.
-- `payment_one_pending_per_operator` (from 0001): `UNIQUE (operator_id) WHERE status = 'PENDING'`.
+- `payment_one_pending_per_operator` (from 0001; rebuilt in 0009): `UNIQUE (operator_id) WHERE status = 'PENDING' AND ticket_id IS NOT NULL`: ticket payments only, so an admin's pass payments never block anyone.
+- `payment_one_success_per_pass_period`, `payment_one_pending_per_pass_period` (0009): `UNIQUE (pass_period_id) WHERE status = 'SUCCESS'` / `'PENDING'`.
+- `payment_one_subject_check` (0009): exactly one of `ticket_id`, `pass_period_id`. `payment_gate_iff_ticket_check`: a booth if and only if a ticket.
+- `payment_pass_insert_guard` (0009, BEFORE INSERT): a pass payment is taken by an ADMIN, for an UNPAID period of a pass of the same site that is not cancelled.
+- Until PASS-2, pass payments are left alone by the booth, ticket settlement, the sweep and the late check (each filters `ticket_id IS NOT NULL`; tested).
 - `payment_cash_check`: a cash payment is SUCCESS and carries no gateway field:
   no Paystack field, and (0007) no `provider`, `gateway_reference` or `gateway_event`.
 - `payment_duplicate_check` (0007, widened in 0008): DUPLICATE is a CARD or
@@ -246,7 +259,7 @@ Rules:
 - `payment_provider_answer_check`, `payment_provider_gateway_check` (0007):
   each provider keeps only its own answer (a MONNIFY payment has no Paystack
   field; a PAYSTACK payment no `gateway_reference` or `gateway_event`).
-- `payment_guard` (BEFORE UPDATE): never change `ticket_id`, `amount_kobo`,
+- `payment_guard` (BEFORE UPDATE): never change `ticket_id`, `pass_period_id` (0009), `amount_kobo`,
   `method`, `reference`, `idempotency_key`, `operator_id`, `gate_id`,
   `device_ref`, `site_id`, `provider` (0007); `gateway_reference` may go from
   NULL to a value once and never changes after (0007); a SUCCESS or DUPLICATE
@@ -260,7 +273,7 @@ Rules:
   per operator and per ticket, and one SUCCESS per ticket, hold across Paystack
   and Monnify payments together.
 
-Indexes: `(id, ticket_id)` UNIQUE (target of the ticket's key), `(ticket_id)`,
+Indexes: `(id, ticket_id)` UNIQUE (target of the ticket's key), `(id, pass_period_id)` UNIQUE (0009, target of the period's paid key), `(pass_period_id)`, `(ticket_id)`,
 `(site_id, status)`, `payment_attention_idx` `(site_id, attention_at) WHERE attention_reason IS NOT NULL` (0008).
 
 ## scan_event
@@ -285,6 +298,146 @@ ticket`, so its `occurred_at` equals the ticket's `validated_at`.
 
 Indexes: `(site_id, occurred_at)`, `(ticket_id)`.
 
+## customer_category (PASS-1)
+
+The kind of pass holder (shop owner, taxi driver, regular user) and the
+durations it allows. Edited in the Admin Portal; audited
+(`CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`). A pass keeps the
+category it was created with; a change applies to new passes and periods.
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK |
+| site_id | uuid | no | FK → site |
+| code | text | no | UNIQUE per site (`customer_category_site_id_code_key`). `customer_category_code_check`: `^[A-Z][A-Z0-9_]{0,31}$` |
+| name | text | no | `customer_category_name_check`: trimmed, 1–60 characters |
+| allowed_months | integer[] | no | `customer_category_allowed_months_check`: 1–12 choices, each 1–24 calendar months, no NULL (the backend also refuses repeats and sorts them) |
+| receipt_required | boolean | no | default false. True: a pass of this category needs a receipt image (`pass_insert_guard`) |
+| is_active | boolean | no | default true. An inactive category is not offered for new passes |
+| created_at, updated_at | timestamptz | no | |
+
+## stored_file (PASS-1)
+
+A receipt image's record. The bytes are on a private volume (`RECEIPTS_DIR`;
+on the server the `receipts` volume, archived by `deploy/backup.sh`), in a
+file named by this row's id; never under a public path, never served by
+Caddy. Audited (`PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`).
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK; also the file's name |
+| site_id | uuid | no | FK → site |
+| kind | stored_file_kind | no | `PASS_RECEIPT` |
+| content_type | text | no | `stored_file_content_type_check`: `image/jpeg` or `image/png`, decided by the backend from the file's leading bytes, never from a name or a declared type |
+| size_bytes | integer | no | `stored_file_size_check`: 1–5 242 880 (5 MB). The original is kept, never re-encoded |
+| sha256 | text | no | `stored_file_sha256_check`: 64 lowercase hex characters. Checked on every read; `restore-check.sh` checks it after a restore |
+| uploaded_by | uuid | no | FK → app_user (an admin) |
+| uploaded_at | timestamptz | no | default `now()` |
+
+`stored_file_frozen` (BEFORE UPDATE OR DELETE): a row never changes or goes.
+
+## pass (PASS-1)
+
+A pass holder's record, created UNPAID by an admin. No QR until paid.
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK |
+| site_id | uuid | no | FK → site |
+| holder_name | text | no | `pass_holder_name_check`: trimmed, 1–100 characters |
+| phone | text | no | `pass_phone_check`: `^\+?[0-9]{7,15}$` (the backend removes spaces, dashes, dots and brackets) |
+| email | text | no | `pass_email_check`: ≤ 254 characters, one `@` and a dot after it (the backend lower-cases it) |
+| plate | text | no | As shown. `pass_plate_check`: trimmed, 1–20 characters |
+| plate_norm | text | no | `pass_plate_norm_check`: exactly the plate upper-cased without anything but letters and digits, 2–15 of them ("abc-123" and "ABC 123" are both `ABC123`) |
+| vehicle_category_id | uuid | no | FK → vehicle_category (the vehicle type; no price is used) |
+| customer_category_id | uuid | no | FK → customer_category |
+| receipt_file_id | uuid | yes | FK → stored_file, UNIQUE (`pass_receipt_file_id_key`): one receipt, one pass |
+| created_by | uuid | no | FK → app_user (an admin) |
+| created_at, updated_at | timestamptz | no | |
+| cancelled_at, cancelled_by, cancel_reason | timestamptz, uuid, text | yes | A cancel: all three together (`pass_cancelled_fields_check`), reason 1–200 characters. FK → app_user |
+
+Rules:
+- `pass_one_per_plate`: `UNIQUE (site_id, plate_norm) WHERE cancelled_at IS NULL`.
+  ONE PASS PER PLATE: any pass not cancelled holds its plate, expired included.
+- `pass_insert_guard` (BEFORE INSERT): a new pass is not cancelled; if its
+  category has `receipt_required`, `receipt_file_id` is set; a receipt file is
+  of kind `PASS_RECEIPT`.
+- `pass_guard` (BEFORE UPDATE): the holder's details, plate, categories,
+  receipt, creator and creation time never change; the only change is a
+  cancel, once (a cancelled pass stays cancelled), and only while the pass has
+  no PAID or IMPORTED period and no SUCCESS or PENDING payment on any period
+  (ABANDONED and FAILED are fine).
+
+Indexes: `(site_id, created_at)`, `pass_id_site_id_key` `(id, site_id)` UNIQUE
+(the target of the periods' and tokens' keys).
+
+## pass_period (PASS-1)
+
+What is paid for: a number of calendar months at an amount the admin typed.
+At most one UNPAID period per pass (the first, or a renewal waiting for
+payment).
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK |
+| pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) (`pass_period_pass_id_site_id_fkey`): a period is of its pass's site |
+| site_id | uuid | no | FK → site |
+| seq | integer | no | 1, 2, 3… per pass. UNIQUE (`pass_period_pass_id_seq_key`); `pass_period_seq_check` ≥ 1; must be the next number (`pass_period_insert_guard`) |
+| months | integer | no | `pass_period_months_check`: 1–24; one the customer category allows (`pass_period_insert_guard`) |
+| amount_kobo | integer | no | `pass_period_amount_kobo_check`: > 0. Typed by an admin. **Frozen** once any payment exists for the period (`pass_period_guard`; the payment's key is also ON UPDATE RESTRICT) |
+| status | pass_period_status | no | default UNPAID. UNPAID → PAID only (`pass_period_guard`); IMPORTED only at insert (PASS-IMPORT) |
+| paid_payment_id | uuid | yes | (paid_payment_id, id) → payment (id, pass_period_id) (`pass_period_paid_payment_id_id_fkey`): the payment that paid it, of THIS period. UNIQUE. `pass_period_paid_iff_payment_check`: set if and only if PAID |
+| start_date, end_date | date | yes | Africa/Lagos calendar dates, **set by the database** when the period becomes PAID (`pass_period_guard`, whatever the update says). `pass_period_dates_check`: both or neither, NULL if and only if UNPAID, start ≤ end. `pass_period_paid_end_check`: a PAID period ends on `pass_period_end(start_date, months)` |
+| import_batch_id | uuid | yes | PASS-IMPORT. `pass_period_imported_iff_batch_check`: set if and only if IMPORTED |
+| created_by | uuid | no | FK → app_user (an admin) |
+| created_at, updated_at | timestamptz | no | |
+
+Rules:
+- `pass_period_one_unpaid`: `UNIQUE (pass_id) WHERE status = 'UNPAID'`.
+- `pass_period_insert_guard` (BEFORE INSERT; locks the pass row): refused on a
+  cancelled pass; never inserted PAID; an UNPAID period's months must be one
+  its category allows; `seq` is the next number; a period with dates (an
+  import) may not overlap another period of the pass.
+- `pass_period_guard` (BEFORE UPDATE): `pass_id`, `site_id`, `seq`, creator,
+  creation time and import batch never change; amount and months are frozen
+  once any payment exists for the period; a PAID or IMPORTED period never
+  changes; UNPAID may become PAID only on a pass not cancelled, through a
+  SUCCESS payment of this period. THE DATES: start = the later of
+  `lagos_today()` and the day after the latest end date of the pass's other
+  periods (a first period or a late renewal starts the day it is paid; an
+  early renewal, or a chain of them, follows on); end =
+  `pass_period_end(start, months)`.
+
+Index: `(id, amount_kobo)` UNIQUE (target of the payment's amount key).
+
+## pass_token (PASS-1)
+
+The sticker's QR, and its history. Stored as tickets' tokens are (32 random
+bytes, base64url, 43 characters, plain text) so a reprint prints the SAME QR;
+never logged, never in an audit detail.
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK |
+| pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) (`pass_token_pass_id_site_id_fkey`) |
+| site_id | uuid | no | FK → site |
+| token | text | no | UNIQUE (`pass_token_token_key`). `pass_token_token_check`: `^[A-Za-z0-9_-]{43}$`. The backend also makes sure it is no ticket's token |
+| reason | pass_token_reason | no | FIRST_PAYMENT (issued when the first period is paid), IMPORT (PASS-IMPORT); REPLACED is refused (replacing a QR is not offered) |
+| issued_at | timestamptz | no | default `now()` |
+| first_printed_at, print_count | timestamptz, integer | — | Each sticker print adds one (`PASS_STICKER_PRINTED`). `pass_token_print_check`: count ≥ 0, first printed time set if and only if count > 0 |
+| revoked_at, revoked_by, revoke_reason | timestamptz, uuid, text | yes | All three together (`pass_token_revoked_fields_check`); not used in PASS-1 |
+
+Rules:
+- `pass_token_one_live`: `UNIQUE (pass_id) WHERE revoked_at IS NULL`: never a
+  second live QR for a pass.
+- `pass_token_insert_guard` (BEFORE INSERT): NO QR UNTIL PAID: a
+  FIRST_PAYMENT token needs a PAID period, an IMPORT token an IMPORTED one, on
+  a pass not cancelled; a new token is live and unprinted; REPLACED refused.
+- `pass_token_guard` (BEFORE UPDATE): pass, site, token, reason and issue
+  time never change; the print count only goes up; the first printed time is
+  set once; a revoked token stays revoked. `pass_token_no_delete`: never
+  deleted.
+
 ## audit_log
 
 Who did what, when, to which record. **Append-only:** the trigger
@@ -298,7 +451,7 @@ the table by CASCADE (all tested; known issue L2 closed).
 | site_id | uuid | no | FK → site |
 | actor_id | uuid | yes | FK → app_user. Null **only** for `LOGIN_THROTTLED` (nobody is signed in when a sign-in block starts): CHECK `audit_log_actor_required_check` (`actor_id IS NOT NULL OR action::text = 'LOGIN_THROTTLED'`), 0005 |
 | action | audit_action | no | |
-| target_type | text | no | `site_setting`, `vehicle_category`, `gate`, `app_user`, `ticket`, `payment`; for `LOGIN_THROTTLED`: `user` (the account, when the username is one) or `login` (target_id `-`) |
+| target_type | text | no | `site_setting`, `vehicle_category`, `gate`, `app_user`, `ticket`, `payment`; PASS-1: `customer_category`, `stored_file`, `pass`, `pass_period`; for `LOGIN_THROTTLED`: `user` (the account, when the username is one) or `login` (target_id `-`) |
 | target_id | text | no | |
 | detail | jsonb | yes | Before and after values. Never a password, a hash or a token |
 | occurred_at | timestamptz | no | default `now()` |
@@ -324,3 +477,4 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0006_audit_log_no_truncate` | 6a | `audit_log_no_truncate`: BEFORE TRUNCATE, FOR EACH STATEMENT, the same function (`audit_log is append-only: TRUNCATE refused`). L2. Touches no row (dev copy: every table's count identical before and after) |
 | `0007_payment_provider` | PAY-2 | `payment_provider` enum; `payment.provider`, `gateway_reference`, `gateway_event`. Every existing CARD row backfilled to PAYSTACK BEFORE the new rules (cash stays NULL); then `payment_provider_iff_card`, `payment_provider_answer_check`, `payment_provider_gateway_check`, `payment_cash_check` and `payment_duplicate_check` replaced, and `payment_guard` replaced (provider never changes; gateway_reference set once). Proved on a database already holding Paystack card rows in every status, cash rows and DUPLICATE rows (PAY-2 evidence) |
 | `0008_monnify_transfer` | TRANSFER-1 | `payment_method` gains ONLINE and TRANSFER; `audit_action` gains PAYMENT_ATTENTION_HANDLED; new `payment_attention_reason`; `site_setting.transfer_window_minutes` (default 15, CHECK 5–40); payment attention columns, FK and `payment_attention_idx`; `payment_provider_iff_card` replaced by `payment_provider_iff_not_cash`; `payment_method_provider_check`, `payment_online_unconfirmed_check`, `payment_transfer_confirmed_check`, `payment_attention_check` added; `payment_duplicate_check` widened to TRANSFER; `payment_guard` replaced (the method rule and the attention rules). Adds only: existing rows (CASH, and CARD on Paystack or Monnify) meet every new rule unchanged |
+| `0009_passes` | PASS-1 | Passes. New enums `pass_period_status`, `pass_token_reason`, `stored_file_kind`; `audit_action` and `payment_attention_reason` gain the PASS-1 values; functions `lagos_date`, `lagos_today`, `pass_period_end`; tables `customer_category`, `stored_file`, `pass`, `pass_period`, `pass_token` with their checks, indexes and guards; `payment.ticket_id` and `gate_id` nullable, `payment.pass_period_id` with the amount key, `payment_one_subject_check`, `payment_gate_iff_ticket_check`, one SUCCESS and one PENDING per pass period, `payment_pass_insert_guard`; `payment_one_pending_per_operator` rebuilt for ticket payments only; `payment_guard` replaced (`pass_period_id` never changes); `site_setting.pass_min_amount_kobo`. Adds only: existing rows (every payment has a ticket and a booth) meet every new rule unchanged |

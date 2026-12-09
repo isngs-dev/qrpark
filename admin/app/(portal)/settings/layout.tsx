@@ -13,12 +13,13 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
     { href: '/settings', label: 'Site and ticket' },
     { href: '/settings/categories', label: 'Vehicle types and prices' },
     { href: '/settings/locations', label: 'Locations' },
+    { href: '/settings/customer-categories', label: 'Pass customer categories' },
   ];
 
   return (
     <>
       <h1 className="text-xl font-semibold">Configuration</h1>
-      <p className="mt-1 text-sm text-ink-soft">Prices, ticket text, payment window and locations. Changes take effect without a redeploy.</p>
+      <p className="mt-1 text-sm text-ink-soft">Prices, ticket text, payment window, locations and pass categories. Changes take effect without a redeploy.</p>
 
       <nav className="mt-5 flex flex-wrap gap-2 border-b border-line pb-3 text-sm">
         {tabs.map((tab) => (

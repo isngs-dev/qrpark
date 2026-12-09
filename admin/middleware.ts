@@ -20,9 +20,9 @@ import { mayUsePortal } from './lib/users-types';
  */
 export const config = {
   runtime: 'nodejs',
-  // Everything but Next's own assets, the favicon and the logo (the image
-  // optimiser fetches the logo without cookies).
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|gsd-logo.png).*)'],
+  // Everything but Next's own assets, the favicon and the logos (the image
+  // optimiser fetches the logo without cookies; PASS-1: the sticker's AIC logo).
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|gsd-logo.png|aic-logo.png).*)'],
 };
 
 export async function middleware(request: NextRequest) {

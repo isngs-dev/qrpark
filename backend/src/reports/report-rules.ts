@@ -234,7 +234,7 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   CATEGORY_CREATED: ['code', 'name', 'priceKobo'],
   CATEGORY_UPDATED: ['code', 'name', 'isActive'],
   CATEGORY_PRICE_CHANGED: ['code', 'priceKobo'],
-  SETTINGS_CHANGED: ['displayName', 'paymentWindowMinutes', 'receiptOrgName', 'receiptContactLine'],
+  SETTINGS_CHANGED: ['displayName', 'paymentWindowMinutes', 'transferWindowMinutes', 'receiptOrgName', 'receiptContactLine', 'passMinAmountKobo'],
   GATE_CREATED: ['code', 'name', 'direction'],
   GATE_UPDATED: ['code', 'name', 'isActive'],
   USER_CREATED: ['username', 'role', 'gateCode'],
@@ -246,6 +246,19 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   PAYMENT_CANCELLED: ['ticketNumber', 'forced'],
   // Hardening H1: never the typed username, the password or the address (none is stored).
   LOGIN_THROTTLED: ['scope', 'failures', 'windowMinutes', 'blockedSeconds'],
+  // TRANSFER-1: the reference is what the admin finds in the Monnify dashboard.
+  PAYMENT_ATTENTION_HANDLED: ['reference', 'reason', 'note'],
+  // PASS-1: never a token, a phone number, an email or a file's bytes.
+  CUSTOMER_CATEGORY_CREATED: ['code', 'name', 'allowedMonths', 'receiptRequired'],
+  CUSTOMER_CATEGORY_UPDATED: ['code', 'name', 'allowedMonths', 'receiptRequired', 'isActive'],
+  PASS_RECEIPT_UPLOADED: ['contentType', 'sizeBytes'],
+  PASS_RECEIPT_VIEWED: ['plate'],
+  PASS_CREATED: ['plate', 'holderName', 'customerCategory', 'months', 'amountKobo'],
+  PASS_AMOUNT_SET: ['plate', 'periodSeq', 'amountKobo'],
+  PASS_RENEWAL_OPENED: ['plate', 'periodSeq', 'months', 'amountKobo'],
+  PASS_CASH_CONFIRMED: ['plate', 'periodSeq', 'amountKobo', 'startDate', 'endDate'],
+  PASS_STICKER_PRINTED: ['plate', 'printCount'],
+  PASS_CANCELLED: ['plate', 'reason'],
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_FIELDS);

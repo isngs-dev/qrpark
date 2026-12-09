@@ -27,8 +27,18 @@ export interface LoginAnswer {
   site: { code: string; displayName: string };
 }
 
+/**
+ * The body of a call: JSON (`body`), or (PASS-1, the receipt upload only) raw
+ * bytes with their type (`bytes`), sent as they are, never re-encoded.
+ */
+export interface CallInit {
+  method?: string;
+  body?: unknown;
+  bytes?: { data: Uint8Array; contentType: string };
+}
+
 /** A call with the signed-in admin's token. Sends the browser to sign-in when the session has ended. */
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<ApiResult<T>> {
+export async function api<T>(path: string, init: CallInit = {}): Promise<ApiResult<T>> {
   const { accessToken, refreshToken } = await readSession();
   if (!refreshToken) return ended();
 
@@ -68,15 +78,16 @@ export async function refreshTokens(refreshToken: string): Promise<LoginAnswer |
   return body?.accessToken && body.refreshToken ? body : null;
 }
 
-async function send(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> }, token: string | undefined): Promise<Response> {
+async function send(path: string, init: CallInit & { headers?: Record<string, string> }, token: string | undefined): Promise<Response> {
   const headers: Record<string, string> = { Accept: 'application/json', ...(init.headers ?? {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (init.bytes) headers['Content-Type'] = init.bytes.contentType;
   try {
     return await fetch(`${backendUrl()}${path}`, {
       method: init.method ?? 'GET',
       headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      body: init.bytes ? Buffer.from(init.bytes.data) : init.body === undefined ? undefined : JSON.stringify(init.body),
       cache: 'no-store',
     });
   } catch {

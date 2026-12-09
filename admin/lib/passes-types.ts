@@ -1,0 +1,154 @@
+/**
+ * PASS-1: the pass shapes as the backend answers them (docs/api.md, "Admin:
+ * passes"), and display helpers that touch no server (pure). Written new.
+ *
+ * Amounts are integer kobo exactly as the backend returns them; nothing here
+ * computes one. Dates are Lagos calendar dates ("YYYY-MM-DD") set by the
+ * database. The pass view has no field for a QR token: the token exists in
+ * the portal only inside the sticker print page, briefly (lib/passes-actions.ts).
+ */
+
+export type PassState = 'UNPAID' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
+
+export interface CustomerCategory {
+  id: string;
+  code: string;
+  name: string;
+  allowedMonths: number[];
+  receiptRequired: boolean;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PassPeriod {
+  id: string;
+  seq: number;
+  months: number;
+  amountKobo: number;
+  status: 'UNPAID' | 'PAID' | 'IMPORTED';
+  startDate: string | null;
+  endDate: string | null;
+  createdAt: string;
+  createdBy: string;
+  paid: { method: string; paidAt: string; by: string } | null;
+}
+
+export interface PassView {
+  id: string;
+  holderName: string;
+  phone: string;
+  email: string | null;
+  plate: string;
+  vehicleCategory: { id: string; code: string; name: string };
+  customerCategory: { id: string; code: string; name: string };
+  allowedMonths: number[];
+  hasReceipt: boolean;
+  state: PassState;
+  /** The Lagos date on the database clock. */
+  today: string;
+  validUntil: string | null;
+  sticker: { printed: boolean; printCount: number; firstPrintedAt: string | null } | null;
+  awaitingPayment: { periodId: string; seq: number; months: number; amountKobo: number; amountFrozen: boolean } | null;
+  periods: PassPeriod[];
+  createdAt: string;
+  createdBy: string;
+  cancelled: { at: string; by: string; reason: string } | null;
+  canCancel: boolean;
+}
+
+/** A list row: the view without its periods. */
+export type PassRow = Omit<PassView, 'periods'>;
+
+/**
+ * What the sticker print page receives, once per print. The token lives only
+ * in that page's state until the sticker is printed or the page is closed.
+ */
+export interface Sticker {
+  token: string;
+  holderName: string;
+  plate: string;
+  vehicleCategory: string;
+  customerCategory: string;
+  validUntil: string | null;
+  printCount: number;
+  brandLine: string;
+  contactLine: string | null;
+}
+
+export const PASS_FILTERS = [
+  { value: 'all', label: 'All' },
+  { value: 'unpaid', label: 'Unpaid' },
+  { value: 'sticker', label: 'Paid, sticker not printed' },
+  { value: 'active', label: 'Active' },
+  { value: 'expiring', label: 'Expiring in 7 days' },
+  { value: 'expired', label: 'Expired' },
+  { value: 'cancelled', label: 'Cancelled' },
+] as const;
+
+export type PassFilter = (typeof PASS_FILTERS)[number]['value'];
+
+/** The list to show: all unless the address names another filter. */
+export function passFilter(v: string | string[] | undefined): PassFilter {
+  const s = Array.isArray(v) ? v[0] : v;
+  return PASS_FILTERS.some((f) => f.value === s) ? (s as PassFilter) : 'all';
+}
+
+export const PASS_STATE_LABELS: Record<PassState, string> = {
+  UNPAID: 'Unpaid',
+  ACTIVE: 'Active',
+  EXPIRED: 'Expired',
+  CANCELLED: 'Cancelled',
+};
+
+export const PASS_STATE_TONES: Record<PassState, 'good' | 'bad' | 'pending'> = {
+  UNPAID: 'pending',
+  ACTIVE: 'good',
+  EXPIRED: 'bad',
+  CANCELLED: 'bad',
+};
+
+export function monthsLabel(n: number): string {
+  return n === 1 ? '1 month' : `${n} months`;
+}
+
+/** "1, 3, 6, 12" (or "1 3 6 12") as months, 1 to 24, distinct; null when it is not that. */
+export function parseAllowedMonths(typed: string): number[] | null {
+  const parts = typed.split(/[\s,]+/).filter(Boolean);
+  if (parts.length === 0 || parts.length > 12) return null;
+  const months: number[] = [];
+  for (const p of parts) {
+    if (!/^\d{1,2}$/.test(p)) return null;
+    const n = Number(p);
+    if (n < 1 || n > 24 || months.includes(n)) return null;
+    months.push(n);
+  }
+  return months.sort((a, b) => a - b);
+}
+
+/** The backend's limit for a receipt image (5 MB); the backend checks it again. */
+export const RECEIPT_MAX_BYTES = 5_242_880;
+
+/**
+ * JPEG or PNG by the leading bytes, as the backend decides it (the backend's
+ * answer is the one that counts; this only saves an upload that would fail).
+ */
+export function sniffReceipt(bytes: Uint8Array): 'image/jpeg' | 'image/png' | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length >= 8 && png.every((b, i) => bytes[i] === b)) return 'image/png';
+  return null;
+}
+
+/** A size in bytes as "312 KB" or "4.2 MB", for the upload line. Not money. */
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1_048_576) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / 1_048_576).toFixed(1)} MB`;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** A pass or period id as the backend issues them; anything else is never sent. */
+export function isId(v: string): boolean {
+  return UUID.test(v);
+}

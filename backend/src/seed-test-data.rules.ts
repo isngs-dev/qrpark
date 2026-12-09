@@ -46,6 +46,17 @@ export const TEST_CATEGORIES: ReadonlyArray<{ code: string; name: string; priceK
 ];
 
 /**
+ * PASS-1: customer categories for passes (docs/pass-flow.md): a shop owner
+ * for a year with a receipt, a taxi driver for a month, a regular user for
+ * 1, 3, 6 or 12 months. TEST VALUES until management confirms them.
+ */
+export const TEST_CUSTOMER_CATEGORIES: ReadonlyArray<{ code: string; name: string; allowedMonths: number[]; receiptRequired: boolean }> = [
+  { code: 'SHOP_OWNER', name: 'Shop owner', allowedMonths: [12], receiptRequired: true },
+  { code: 'TAXI', name: 'Taxi driver', allowedMonths: [1], receiptRequired: false },
+  { code: 'REGULAR', name: 'Regular user', allowedMonths: [1, 3, 6, 12], receiptRequired: false },
+];
+
+/**
  * Neutral names: an account never says who it was given to. Each password
  * comes from its own variable in the server's .env (Sprint 6a), never
  * generated, never printed.

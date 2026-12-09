@@ -13,7 +13,7 @@ test('the list shown is open unless the address asks for handled or all; anythin
 });
 
 test('every reason the backend can give has a label', () => {
-  assert.deepEqual(Object.keys(ATTENTION_LABELS).sort(), ['AMOUNT_MISMATCH', 'OVER_PAYMENT', 'PART_PAYMENT', 'REJECTED', 'REVERSED', 'UNEXPECTED_METHOD']);
+  assert.deepEqual(Object.keys(ATTENTION_LABELS).sort(), ['AMOUNT_MISMATCH', 'OVER_PAYMENT', 'PART_PAYMENT', 'PASS_CANCELLED', 'REJECTED', 'REVERSED', 'UNEXPECTED_METHOD']);
 });
 
 test('"Handled off-system" is a Server Action that sends only the note, never a status, amount or method', () => {

@@ -42,7 +42,7 @@ const answer = (reference: string, kind: 'success' | 'failed' | 'abandoned' | 'p
 
 const status = async (id: string) => {
   const payment = await t.prisma.payment.findUniqueOrThrow({ where: { id } });
-  const ticket = await t.prisma.ticket.findUniqueOrThrow({ where: { id: payment.ticketId } });
+  const ticket = await t.prisma.ticket.findUniqueOrThrow({ where: { id: payment.ticketId! } });
   return { ...payment, paid: ticket.paymentStatus === 'PAID' };
 };
 

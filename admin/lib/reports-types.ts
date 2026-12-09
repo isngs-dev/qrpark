@@ -118,6 +118,12 @@ export interface FinanceReport extends Range {
   byDay: Array<{ day: string } & Split>;
   byBooth: Array<{ booth: Place } & Split>;
   byOperator: Array<{ operator: Person } & Split>;
+  /** PASS-1: pass payments, never in any ticket figure above or below; summed by the backend. */
+  passes: Split;
+  /** PASS-1: pass cash confirmed by each admin in the Admin Portal. */
+  passCashByAdmin: Array<{ admin: Person; cash: Money }>;
+  /** PASS-1: tickets' total plus passes' total, as the backend summed it. */
+  combined: Money;
   duplicates: Array<{ reference: string; ticketNumber: string; amountKobo: number; paystackPaidAt: string | null; provider: Provider; method: PaymentMethod; booth: Place | null; operator: Person | null; note: string }>;
   cancelled: Array<{ reference: string; ticketNumber: string; amountKobo: number; cancelledAt: string; forced: boolean; provider: Provider; method: PaymentMethod; booth: Place | null; operator: Person | null }>;
   // UI-1 analytics: every figure summed by the backend (docs/api.md, finance).

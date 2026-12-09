@@ -205,11 +205,13 @@ export function monnifyAttention(
 }
 
 /** What each attention reason tells the admin (portal and log). */
-export const ATTENTION_TEXT: Record<AttentionReason | 'REJECTED', string> = {
+export const ATTENTION_TEXT: Record<AttentionReason | 'REJECTED' | 'PASS_CANCELLED', string> = {
   PART_PAYMENT: 'Monnify reports less money received than the ticket fee; never PAID. Refund it by hand.',
   OVER_PAYMENT: 'Monnify reports more money received than the ticket fee; never PAID. Refund it by hand.',
   AMOUNT_MISMATCH: 'Monnify reports money received that does not match the ticket fee or currency; never PAID. Refund it by hand.',
   UNEXPECTED_METHOD: 'Monnify reports money received by a method we did not offer; confirm with Monnify, then settle or refund by hand.',
   REVERSED: 'Monnify reports this payment reversed; never PAID. Check it in the Monnify dashboard.',
   REJECTED: 'Monnify rejected a transfer to this payment\'s account (its signed REJECTED_PAYMENT notice); never PAID. Check it in the Monnify dashboard.',
+  // PASS-1: the money was taken for a pass cancelled meanwhile: kept here, never PAID, never lost.
+  PASS_CANCELLED: 'Monnify confirmed a payment for a pass that was cancelled; never PAID. Refund it in the Monnify dashboard.',
 };

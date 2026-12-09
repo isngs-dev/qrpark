@@ -66,6 +66,11 @@ class UpdateSettingsDto {
   @ValidateIf((o: UpdateSettingsDto) => o.receiptContactLine !== undefined && o.receiptContactLine !== null)
   @IsString() @MaxLength(200)
   receiptContactLine?: string | null;
+
+  // PASS-1: the pass minimum amount in kobo; null turns it off (the default).
+  @ValidateIf((o: UpdateSettingsDto) => o.passMinAmountKobo !== undefined && o.passMinAmountKobo !== null)
+  @IsInt() @Min(1) @Max(MAX_KOBO)
+  passMinAmountKobo?: number | null;
 }
 
 class CreateGateDto {

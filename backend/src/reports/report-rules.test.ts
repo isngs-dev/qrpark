@@ -236,6 +236,15 @@ test('unknown fields, unknown actions, nested objects and long strings never pas
     { field: 'ticketNumber', value: 'X' },
   ]);
   assert.deepEqual(auditDetail('SOMETHING_NEW', { ticketNumber: 'X' }), []);
+  // TRANSFER-1 gaps, closed in PASS-1: the transfer window and the "handled off-system" mark are shown.
+  assert.deepEqual(auditDetail('SETTINGS_CHANGED', { transferWindowMinutes: { from: 15, to: 20 } }), [
+    { field: 'transferWindowMinutes', from: 15, to: 20 },
+  ]);
+  assert.deepEqual(auditDetail('PAYMENT_ATTENTION_HANDLED', { reference: 'QRP_abc', reason: 'PART_PAYMENT', note: 'Refunded in Monnify', extra: 'x' }), [
+    { field: 'reference', value: 'QRP_abc' },
+    { field: 'reason', value: 'PART_PAYMENT' },
+    { field: 'note', value: 'Refunded in Monnify' },
+  ]);
   assert.deepEqual(auditDetail('USER_CREATED', { username: { nested: 'object' }, role: 'ADMIN' }), [{ field: 'role', value: 'ADMIN' }]);
   assert.deepEqual(auditDetail('USER_CREATED', null), []);
   const long = auditDetail('SETTINGS_CHANGED', { receiptOrgName: { from: 'a', to: 'x'.repeat(500) } });

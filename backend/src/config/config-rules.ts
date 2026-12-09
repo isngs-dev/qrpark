@@ -39,12 +39,12 @@ export function assertCode(code: string, what: string): string {
 }
 
 /** A price is a whole number of kobo, at least 1. Never a float, never naira. */
-export function assertPriceKobo(value: number): void {
+export function assertPriceKobo(value: number, field = 'priceKobo'): void {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
-    throw new BadRequestException('priceKobo must be a whole number of kobo');
+    throw new BadRequestException(`${field} must be a whole number of kobo`);
   }
-  if (value < 1) throw new BadRequestException('priceKobo must be at least 1 kobo');
-  if (value > MAX_KOBO) throw new BadRequestException(`priceKobo must be at most ${MAX_KOBO}`);
+  if (value < 1) throw new BadRequestException(`${field} must be at least 1 kobo`);
+  if (value > MAX_KOBO) throw new BadRequestException(`${field} must be at most ${MAX_KOBO}`);
 }
 
 /** How long a PENDING payment blocks its operator: whole minutes, 1-30. */
