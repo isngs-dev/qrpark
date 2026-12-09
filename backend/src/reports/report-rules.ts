@@ -259,6 +259,7 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   PASS_CASH_CONFIRMED: ['plate', 'periodSeq', 'amountKobo', 'startDate', 'endDate'],
   PASS_STICKER_PRINTED: ['plate', 'printCount'],
   PASS_CANCELLED: ['plate', 'reason'],
+  PASS_VISIT_CLOSED: ['reason'],
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_FIELDS);

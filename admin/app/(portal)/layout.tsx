@@ -28,6 +28,7 @@ export default async function PortalLayout({ children }: { children: React.React
     { href: '/attention', label: 'Transfers needing attention', icon: 'info', group: 'Reports' },
     { href: '/audit', label: 'Audit log', icon: 'audit', group: 'Reports' },
     { href: '/passes', label: 'Passes', icon: 'passes', group: 'Passes' },
+    { href: '/pass-visits', label: 'Pass visits', icon: 'overview', group: 'Passes' },
     { href: '/settings', label: 'Configuration', icon: 'settings', group: 'Configure' },
     { href: '/operators', label: 'Operators', icon: 'staff', group: 'Configure' },
   ];

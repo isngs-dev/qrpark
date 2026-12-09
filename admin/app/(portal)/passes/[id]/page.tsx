@@ -7,6 +7,8 @@ import { dayLabel, METHOD_LABELS } from '@/lib/reports-types';
 import { Refused } from '../../report-frame';
 import { Card } from '../../settings/form-bits';
 import { Pill, TableWrap, Td, Th, Tr } from '../../ui';
+import { flagLabel } from '@/lib/pass-visits-types';
+import { CloseVisitForm } from '../../pass-visits/close-visit-form';
 import { AmountForm, CancelForm, CashForm, RenewForm } from './pass-forms';
 
 export const metadata = { title: 'Pass · QR Parking Admin' };
@@ -35,6 +37,8 @@ export default async function PassPage({
   // One key per drawing of this page: a double click sends it twice, and the backend records one payment.
   const cashKey = randomUUID();
   // After "Confirm cash": the period just recorded, from the backend's own answer.
+  const inside = p.insideNow ?? null;
+  const visits = p.visits ?? [];
   const recorded = typeof input.cash === 'string' ? p.periods.find((x) => String(x.seq) === input.cash && x.paid) : undefined;
 
   return (
@@ -47,6 +51,14 @@ export default async function PassPage({
         <span className="text-sm text-ink-soft">
           {p.validUntil ? `Valid until ${dayLabel(p.validUntil)}` : 'No paid period yet'} · today is {dayLabel(p.today)} (Lagos)
         </span>
+        {inside ? (
+          <span data-testid="inside-now">
+            <Pill tone={inside.fromEarlierDay ? 'pending' : 'good'}>
+              Inside now, since {lagosTime(inside.since)} at {inside.gate.name}
+              {inside.fromEarlierDay ? ' (an earlier day: exit not scanned?)' : ''}
+            </Pill>
+          </span>
+        ) : null}
       </div>
 
       <div className="grid gap-5 lg:grid-cols-2">
@@ -159,6 +171,55 @@ export default async function PassPage({
               ))}
             </tbody>
           </TableWrap>
+        </Card>
+      </div>
+
+      {inside ? (
+        <div className="mt-5">
+          <Card
+            title="Inside now"
+            description="Shown inside since the entry scan below. If the car has left (an exit scan was missed), close the visit with a reason. Audited."
+          >
+            <p className="mb-3 text-sm">
+              Entered {lagosTime(inside.since)} at {inside.gate.name}.
+              {inside.fromEarlierDay ? <span className="ml-1 font-medium text-pending">That was an earlier day: the exit was probably not scanned.</span> : null}
+            </p>
+            <CloseVisitForm visitId={inside.visitId} passId={p.id} />
+          </Card>
+        </div>
+      ) : null}
+
+      <div className="mt-5">
+        <Card title="Visits" description="The latest 50 entries and exits at the gates, newest first. Lagos time.">
+          {visits.length === 0 ? (
+            <p className="text-sm text-ink-soft">No visit yet.</p>
+          ) : (
+            <TableWrap>
+              <thead>
+                <tr><Th>Entered</Th><Th>Left</Th><Th>How it closed</Th><Th>Flag</Th></tr>
+              </thead>
+              <tbody>
+                {visits.map((v) => {
+                  const flag = flagLabel(v);
+                  return (
+                    <Tr key={v.id}>
+                      <Td>{v.entry ? <>{lagosTime(v.entry.at)} · {v.entry.gate.name}</> : <span className="text-ink-soft">no entry recorded</span>}</Td>
+                      <Td>{v.open ? <Pill tone={v.fromEarlierDay ? 'pending' : 'good'}>inside now</Pill> : lagosTime(v.exit?.at ?? v.closedByAdmin?.at)}</Td>
+                      <Td>
+                        {v.closedByAdmin ? (
+                          <span className="whitespace-normal">Closed by {v.closedByAdmin.by?.name ?? 'an admin'}: {v.closedByAdmin.reason}</span>
+                        ) : v.exit ? (
+                          <>Exit scan at {v.exit.gate.name}{v.exit.operator ? ` by ${v.exit.operator.name}` : ''}</>
+                        ) : '—'}
+                      </Td>
+                      <Td>{flag ? <Pill tone="pending">{flag}</Pill> : <span className="text-ink-soft">—</span>}</Td>
+                    </Tr>
+                  );
+                })}
+              </tbody>
+            </TableWrap>
+          )}
+          <p className="mt-2 text-xs"><Link href="/pass-visits" className="text-ink-soft underline">All pass visits</Link></p>
         </Card>
       </div>
 

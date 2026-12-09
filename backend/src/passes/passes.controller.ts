@@ -21,6 +21,7 @@ import { MAX_KOBO } from '../config/config-rules';
 import { DEVICE_ID } from '../device-id';
 import { MAX_CANCEL_REASON } from './pass-rules';
 import { PassesService, type PassListFilter } from './passes.service';
+import { PassVisitsService } from './pass-visits.service';
 
 /**
  * PASS-1: passes in the Admin Portal (docs/api.md, "Admin: passes"). ADMIN
@@ -89,7 +90,10 @@ function portalDevice(header: string | undefined): string {
 
 @Controller('admin')
 export class PassesController {
-  constructor(private readonly passes: PassesService) {}
+  constructor(
+    private readonly passes: PassesService,
+    private readonly visits: PassVisitsService,
+  ) {}
 
   // ------------------------------------------------- customer categories
 
@@ -136,8 +140,10 @@ export class PassesController {
 
   @Roles('ADMIN')
   @Get('passes/:id')
-  get(@Param('id') id: string) {
-    return this.passes.get(id);
+  async get(@Param('id') id: string) {
+    const pass = await this.passes.get(id);
+    // PASS-3: whether it is inside now, and its latest 50 visits.
+    return { ...pass, ...(await this.visits.forPass(pass.id)) };
   }
 
   /**

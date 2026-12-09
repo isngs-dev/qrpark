@@ -82,12 +82,14 @@ class CheckActivity : AppCompatActivity() {
         busy = true
         binding.checkButton.isEnabled = false
         binding.banner.visibility = View.GONE
+        hidePassExtras(binding.note, binding.plate)
         showDetail(getString(R.string.checking))
         BackendClient.check(session, scanned) { reply ->
             busy = false
             binding.checkButton.isEnabled = true
             if (reply == CheckReply.SignInAgain) return@check openSignIn(ended = true)
-            show(checkView(reply))
+            // PASS-3: a pass has its own words (PassRules.kt); a ticket's stay as they were.
+            if (isPassAnswer(reply)) showPass(passCheckView(reply), binding.banner, binding.note, binding.plate, binding.detail) else show(checkView(reply))
             if (binding.scanLayout.visibility == View.VISIBLE) {
                 binding.scanField.selectAll()
                 binding.scanField.requestFocus()

@@ -156,8 +156,9 @@ test('scan_event has no column that could hold the scanned token', async () => {
   const columns = await prisma.$queryRaw<Array<{ column_name: string }>>`
     SELECT column_name FROM information_schema.columns WHERE table_name = 'scan_event'`;
   const names = columns.map((c) => c.column_name).sort();
+  // PASS-3 added pass_id: a uuid that names the pass found, never the scanned text.
   assert.deepEqual(names, [
-    'device_ref', 'gate_id', 'id', 'kind', 'occurred_at', 'operator_id', 'result', 'site_id', 'ticket_id',
+    'device_ref', 'gate_id', 'id', 'kind', 'occurred_at', 'operator_id', 'pass_id', 'result', 'site_id', 'ticket_id',
   ]);
 });
 

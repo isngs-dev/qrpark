@@ -76,6 +76,9 @@ is added without being listed there.
 | `POST /monnify/webhook` | signed | | | | |
 | `POST /tickets/check` | | | yes | yes | yes |
 | `POST /tickets/validate` | | | | | yes |
+| `POST /scans/entry` | | | yes | | |
+| `POST /scans/exit` | | | | | yes |
+| `POST /scans/check` | | | yes | yes | yes |
 | `GET /admin/reports/dashboard` | | yes | | | |
 | `GET /admin/reports/transactions` | | yes | | | |
 | `GET /admin/reports/transactions/:id` | | yes | | | |
@@ -97,6 +100,8 @@ is added without being listed there.
 | `POST /admin/passes/:id/periods/:periodId/cash` | | yes | | | |
 | `POST /admin/passes/:id/cancel` | | yes | | | |
 | `POST /admin/passes/:id/sticker` | | yes | | | |
+| `GET /admin/pass-visits` | | yes | | | |
+| `POST /admin/pass-visits/:id/close` | | yes | | | |
 
 The old `POST /payments` (a payment that created the ticket) is gone since
 Sprint R.
@@ -938,6 +943,52 @@ A reprint or a renewal gives the SAME token. Audited `PASS_STICKER_PRINTED`
 - `GET /admin/reports/finance` keeps every ticket figure as it was and adds
   `passes` (a split), `passCashByAdmin` and `combined`.
 
+`GET /admin/passes/:id` (PASS-3) also returns `insideNow` (`null`, or
+`{ "visitId", "since", "gate": { "code", "name" }, "fromEarlierDay" }`) and
+`visits`, the latest 50 visit rows (the shape below), newest first.
+
+## Admin: pass visits (PASS-3, ADMIN only)
+
+### `GET /admin/pass-visits?state=inside|closed|flagged&from&to&q&page` → 200
+
+- `inside` (the default): every open visit, oldest first, no date range.
+- `closed`: visits closed in the range, by the Lagos date of the exit,
+  newest first. `flagged`: the same, only rows with `expiredAtExit` or
+  `unmatchedExit`. Without `from` and `to`, the range is the last 7 Lagos
+  days, today included (`range` in the answer); at most 366 days.
+- `q`: part of the holder's name or of the plate (spaces and dashes ignored).
+- 100 rows a page. A bad `state`, date or page is 400.
+
+```json
+{ "state": "inside", "today": "2026-12-09", "range": null,
+  "counts": { "insideNow": 3, "insideFromEarlierDay": 1 },
+  "total": 3, "page": 1, "pageSize": 100,
+  "rows": [ { "id": "uuid",
+    "pass": { "id": "uuid", "holderName": "Ada Obi", "plate": "ABC 123", "customerCategory": { "code": "REGULAR", "name": "Regular user" } },
+    "entry": { "at": "...", "gate": { "code": "ENTRY_1", "name": "Entry 1" }, "operator": { "id": "uuid", "name": "..." } },
+    "exit": null, "closedByAdmin": null, "open": true,
+    "expiredAtExit": false, "unmatchedExit": null, "duplicateOf": null,
+    "flagged": false, "fromEarlierDay": true } ] }
+```
+
+- `exit`: a gate exit `{ at, gate, operator }`; `closedByAdmin`: `{ at, by, reason }`.
+- `unmatchedExit`: `NO_OPEN_ENTRY` or `DUPLICATE_EXIT` (then `duplicateOf`
+  `{ visitId, exitedAt }`), for an exit row with no entry.
+- `fromEarlierDay`: open, and entered on an earlier Lagos day than today (a
+  likely missed exit scan); `counts.insideFromEarlierDay` counts them.
+- Never phone, email or the receipt.
+
+### `POST /admin/pass-visits/:id/close` → 200
+
+`{ "reason": "Exit scan missed at closing" }` (1–200 characters after
+trimming; else **400**). One conditional `UPDATE ... WHERE exited_at IS NULL`.
+**404** for an unknown id (every miss the same), **409** when the visit is
+already closed (`message` says when and how, `closedAt`). Audited
+`PASS_VISIT_CLOSED` `{ reason }`, target the visit. Answers the visit row.
+
+An admin close does **not** start the 2-minute duplicate window: a gate exit
+right after it is `NO_OPEN_ENTRY`.
+
 ---
 
 ## Scans: validate and check
@@ -1020,6 +1071,79 @@ record's database time.
 
 There is no offline approval and no bypass: only a `VALID` result from this
 backend lets a vehicle out.
+
+### A pass at these two routes (PASS-3)
+
+These are the old apps' endpoints. A live pass token here answers
+`{ "result": "PASS_NEEDS_NEW_APP", "scannedAt": "..." }` and writes the scan
+row only (with the pass); no visit is opened or closed. An app that does not
+know the result shows grey "Cannot verify". Tickets are answered exactly as
+above.
+
+## Scans: the gates (PASS-3, the PASS-3 app only)
+
+`POST /scans/entry` (ENTRY_OPERATOR, at an in-service ENTRY gate),
+`POST /scans/exit` (EXIT_OPERATOR, EXIT gate), `POST /scans/check` (all three
+operator jobs, each at its own kind of location). The same body, header,
+`INVALID_QR` rule, scan record and errors as above.
+
+The app (b36 and later) calls only these three for every scan, ticket or
+pass: the exit screen's Validate and Check, the Check screen, the booth's
+Check, and the entry operator's Pass entry screen (Record entry, Check). It
+no longer calls `/tickets/validate` or `/tickets/check`; those stay for older
+apps.
+
+A token is looked up as a ticket first; the pass table (live tokens only: a
+revoked token is `NOT_FOUND`) is read only when no ticket has it. A token is
+never in both tables (`token_unique_across_tables`).
+
+**A ticket**: `/scans/exit` and `/scans/check` answer exactly as
+`/tickets/validate` and `/tickets/check` (the same code; tested equal). At
+`/scans/entry` a ticket is `NOT_A_PASS` (`{ result, scannedAt }`), nothing
+changed.
+
+**A pass** answers `{ "result", "scannedAt", "pass": { ... }, ...extra }`,
+where `pass` is what an operator may see, and nothing else:
+
+```json
+{ "holderName": "Ada Obi", "customerCategory": { "code": "REGULAR", "name": "Regular user" },
+  "plate": "ABC 123", "vehicleType": "Car", "validUntil": "2027-03-08" }
+```
+
+`validUntil`: when valid today, the last day of the unbroken run of PAID or
+IMPORTED periods covering today (advance renewals continue the run, a gap
+ends it); otherwise the latest end date before today. Lagos dates, the
+database's today. Never phone, email, receipt, pass id or token.
+
+| `result` | Route | Extra fields | Means |
+|---|---|---|---|
+| `PASS_IN` | entry | none | A visit opened: let in. ONE statement: `INSERT ... SELECT ... WHERE not cancelled AND pass_valid_on(today) ON CONFLICT (pass_id) WHERE exited_at IS NULL DO NOTHING` |
+| `PASS_INSIDE` | entry | `insideSince`, `entryGate`, `insideByYou` | Refused: already inside. `insideByYou` only when the calling operator opened that visit within the last 5 minutes (a retry after a lost reply) |
+| `PASS_EXPIRED` | entry, check | `validUntil`, `validFrom` (the next period's start, or null) | Refused at entry: no PAID or IMPORTED period covers today (end date included) |
+| `PASS_CANCELLED` | entry, check | none | Refused: the pass is cancelled (cannot happen while a cancelled pass has no QR) |
+| `PASS_OUT` | exit | `enteredAt`, `entryGate` | The open visit closed: let out |
+| `PASS_OUT_FLAGGED` | exit | `flag`, and see below | Let out and shown to the admin. **Exit never refuses a live pass** |
+| `PASS_OK` | check | `inside`, and `insideSince`, `entryGate` when inside | Valid today. Read-only: the scan row is the only write |
+
+`PASS_OUT_FLAGGED`:
+- `flag: "EXPIRED"` (+ `enteredAt`, `entryGate`): the open visit closed, the
+  pass not valid today (`expired_at_exit`).
+- `flag: "DUPLICATE_EXIT"` (+ `previousExitAt`, `previousExitGate`,
+  `alsoExpired`): no open visit, and this pass left through a GATE 2 minutes
+  ago or less. The app shows "Exit already recorded at hh:mm", not an error.
+  An admin's close does not count.
+- `flag: "NO_OPEN_ENTRY"` (+ `alsoExpired`): no open visit, no gate exit in
+  the last 2 minutes.
+
+Exit, in one transaction: the pass row is locked (`FOR NO KEY UPDATE`, so two
+exits of one pass take turns), then ONE conditional `UPDATE pass_visit SET
+exited_at = now() ... WHERE pass_id = $1 AND exited_at IS NULL`. With no row,
+an exit row is inserted (`NO_OPEN_ENTRY` or `DUPLICATE_EXIT`). Of two exit
+devices at once: one `PASS_OUT` (or `NO_OPEN_ENTRY`), the other
+`DUPLICATE_EXIT`; both let out (tested, 20 rounds, 2 and 5 devices).
+
+A 503 "Cannot verify" means the backend could not decide; the entry screen
+then says "do not let in on this screen", the exit screen "do not let out".
 
 ---
 
@@ -1288,6 +1412,7 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `PASS_CASH_CONFIRMED` | plate, periodSeq, amountKobo, startDate, endDate (**not** the payment reference) |
 | `PASS_STICKER_PRINTED` | plate, printCount (**never** the QR token) |
 | `PASS_CANCELLED` | plate, reason |
+| `PASS_VISIT_CLOSED` | reason (PASS-3; the target is the visit) |
 
 CSV columns: `Time (Lagos), Action, By, Details` (the allowed fields as
 `field: value; field: from -> to`).

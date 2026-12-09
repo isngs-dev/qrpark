@@ -8,6 +8,8 @@
  * the portal only inside the sticker print page, briefly (lib/passes-actions.ts).
  */
 
+import type { InsideNow, VisitRow } from './pass-visits-types';
+
 export type PassState = 'UNPAID' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED';
 
 export interface CustomerCategory {
@@ -55,6 +57,10 @@ export interface PassView {
   createdBy: string;
   cancelled: { at: string; by: string; reason: string } | null;
   canCancel: boolean;
+  /** PASS-3: the open visit, if the car is inside now (only on the pass page's answer). */
+  insideNow?: InsideNow | null;
+  /** PASS-3: the latest 50 visits, newest first (only on the pass page's answer). */
+  visits?: VisitRow[];
 }
 
 /** A list row: the view without its periods. */

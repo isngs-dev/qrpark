@@ -145,6 +145,20 @@ and the visit is flagged for the admin; a second exit scan of the same pass is
 let out too and flagged DUPLICATE_EXIT. A visit never closed (missed exit scan)
 is closed by an admin with a logged reason.
 
+As built (PASS-3, 2026-12-09):
+- The gates use their own endpoints, called only by the PASS-3 app. An older
+  app that scans a sticker gets a result it does not know and shows "Cannot
+  verify"; nothing is opened or closed for it.
+- A second exit counts as a duplicate only within 2 minutes of the pass's
+  last exit AT A GATE. An admin's "close this visit" does not start that
+  window.
+- Refused at entry (expired, already inside): the screen says "Send to the
+  admin office, or issue a ticket". The "your last attempt went through" note
+  shows only when the same operator entered this pass in the last 5 minutes.
+- The Visits page lists cars inside now (oldest first; any that entered on an
+  earlier day are highlighted and counted at the top), closed visits and
+  flagged exits (last 7 days by default). Read-only, except Close this visit.
+
 ## Rules that never change
 
 - A ticket is only ever marked PAID by gateway confirmation or a cash

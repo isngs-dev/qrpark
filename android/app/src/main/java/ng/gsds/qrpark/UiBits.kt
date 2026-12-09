@@ -42,6 +42,9 @@ fun Activity.openHome(session: Session) {
     finish()
 }
 
+/** PASS-3: the entry operator's Pass entry screen, from the entry screen's "Scan pass". */
+fun Activity.openPassEntry() = startActivity(Intent(this, PassEntryActivity::class.java))
+
 /** Back to sign-in, clearing every screen. [ended] shows "Your session has ended". */
 fun Activity.openSignIn(ended: Boolean) {
     TicketHolder.current = null

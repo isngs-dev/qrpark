@@ -109,6 +109,52 @@
     <string name="camera_failed">The camera could not start (%1$s). Type the ticket or use Find by number.</string>
     <string name="open_camera_setting">Allow the camera</string>
 
+    <!-- PASS-3: passes at the gates (PassRules.kt). Plain words; never a token. -->
+    <string name="plain">%1$s</string>
+    <string name="scan_pass">Scan pass</string>
+    <string name="pass_entry_mode">Pass entry</string>
+    <string name="scan_the_sticker">Scan the pass sticker</string>
+    <string name="record_entry">Record entry</string>
+    <string name="nothing_to_scan">Scan or type a pass first.</string>
+    <string name="back_to_tickets">Back to tickets</string>
+    <string name="pass_in">Pass — let in</string>
+    <string name="compare_plate">Compare the plate: %1$s</string>
+    <string name="valid_until">Valid until %1$s</string>
+    <string name="valid_from">Valid from %1$s</string>
+    <string name="pass_inside">Already inside — do not let in</string>
+    <string name="inside_since">Inside since %1$s at %2$s</string>
+    <string name="inside_went_through">If your last attempt showed Cannot verify, it went through: the car is already recorded inside.</string>
+    <string name="pass_expired_entry">Pass expired — do not let in</string>
+    <string name="pass_cancelled_entry">Pass cancelled — do not let in</string>
+    <string name="send_to_office">Send to the admin office, or issue a ticket.</string>
+    <string name="not_a_pass">This is a parking ticket, not a pass</string>
+    <string name="nothing_recorded">Nothing to record here.</string>
+    <string name="pass_not_found_entry">Pass not found — do not let in</string>
+    <string name="not_our_pass_entry">Not one of our passes — do not let in</string>
+    <string name="cannot_verify_entry">Cannot verify — do not let in</string>
+    <string name="cannot_verify_entry_no_connection">Cannot verify — no connection</string>
+    <string name="do_not_let_in">Do not let the vehicle in on this screen. Tap Record entry again when the connection is back.</string>
+    <string name="pass_out">Pass — allow exit</string>
+    <string name="out_expired_note">Pass expired %1$s — let out, reported to the admin.</string>
+    <string name="out_expired_note_no_date">Pass expired — let out, reported to the admin.</string>
+    <string name="out_no_entry_note">No entry scan on record — let out, reported to the admin.</string>
+    <string name="out_reported_note">Let out, reported to the admin.</string>
+    <string name="out_also_expired">Pass expired %1$s too.</string>
+    <string name="out_also_expired_no_date">Pass expired too.</string>
+    <string name="out_duplicate">Exit already recorded at %1$s</string>
+    <string name="out_duplicate_unknown">Exit already recorded</string>
+    <string name="out_duplicate_line">At %1$s — let out.</string>
+    <string name="out_duplicate_line_no_gate">Let out.</string>
+    <string name="entered_at">Entered %1$s at %2$s</string>
+    <string name="pass_ok">Pass — valid today</string>
+    <string name="pass_outside">Outside</string>
+    <string name="pass_expired_check">Pass expired</string>
+    <string name="pass_cancelled_check">Pass cancelled</string>
+    <string name="pass_holder_booth">Pass holder — no payment here</string>
+    <string name="plain_cannot_verify">Cannot verify</string>
+    <string name="plain_cannot_verify_exit">Cannot verify — do not let out</string>
+    <string name="do_not_let_out">Do not let the vehicle out on this screen. Tap Validate again when the connection is back.</string>
+
     <!-- Holding -->
     <string name="holding_note">This app does not have this job yet. Nothing can be done here.</string>
 </resources>

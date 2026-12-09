@@ -33,3 +33,35 @@ export class ScansController {
     return this.scans.check(actor, body.token, deviceRef(device));
   }
 }
+
+/**
+ * PASS-3: the gates, for the PASS-3 app only (docs/api.md, "Scans: gates").
+ * A ticket gets exactly the answer of /tickets/validate and /tickets/check
+ * (the same service methods); a pass is scanned in, out or checked. The old
+ * endpoints above answer a pass PASS_NEEDS_NEW_APP and change nothing.
+ */
+@Controller('scans')
+export class GateScansController {
+  constructor(private readonly scans: ScansService) {}
+
+  @Roles('ENTRY_OPERATOR')
+  @Post('entry')
+  @HttpCode(200)
+  entry(@Body() body: ScanDto, @Headers('x-device-id') device: string | undefined, @CurrentActor() actor: Actor) {
+    return this.scans.entry(actor, body.token, deviceRef(device));
+  }
+
+  @Roles('EXIT_OPERATOR')
+  @Post('exit')
+  @HttpCode(200)
+  exit(@Body() body: ScanDto, @Headers('x-device-id') device: string | undefined, @CurrentActor() actor: Actor) {
+    return this.scans.validate(actor, body.token, deviceRef(device), 'gates');
+  }
+
+  @Roles('ENTRY_OPERATOR', 'PAYMENT_OPERATOR', 'EXIT_OPERATOR')
+  @Post('check')
+  @HttpCode(200)
+  check(@Body() body: ScanDto, @Headers('x-device-id') device: string | undefined, @CurrentActor() actor: Actor) {
+    return this.scans.check(actor, body.token, deviceRef(device), 'gates');
+  }
+}

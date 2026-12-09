@@ -70,6 +70,9 @@ const ROUTES: Record<string, Access> = {
   'PATCH /admin/passes/:id/periods/:periodId': ADMIN,
   'POST /admin/passes/:id/periods/:periodId/cash': ADMIN,
   'POST /admin/passes/:id/cancel': ADMIN,
+  // PASS-3: pass visits, and the gates for the PASS-3 app.
+  'GET /admin/pass-visits': ADMIN,
+  'POST /admin/pass-visits/:id/close': ADMIN,
   'POST /admin/passes/:id/sticker': ADMIN,
 
   'GET /categories': ENTRY,
@@ -88,6 +91,9 @@ const ROUTES: Record<string, Access> = {
   'POST /monnify/webhook': 'SIGNED',
   'POST /tickets/validate': EXIT,
   'POST /tickets/check': OPERATORS,
+  'POST /scans/entry': ENTRY,
+  'POST /scans/exit': EXIT,
+  'POST /scans/check': OPERATORS,
 };
 
 let t: TestApp;

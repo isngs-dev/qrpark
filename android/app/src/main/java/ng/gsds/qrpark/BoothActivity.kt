@@ -140,6 +140,8 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         BackendClient.check(session, scanned) { reply ->
             busy = false
             if (reply == CheckReply.SignInAgain) return@check openSignIn(ended = true)
+            // PASS-3: a pass holder pays in the Admin Portal, never here: no Take payment.
+            if (isPassAnswer(reply)) return@check showPassHolder(boothPassView(reply))
             val view = boothViewOfCheck(reply)
             showTicket((reply as? CheckReply.Result)?.ticket, view)
         }
@@ -208,6 +210,17 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
             BoothView.NotOurs -> banner(getString(R.string.not_ours), R.color.bad)
             is BoothView.Problem -> banner(view.message, R.color.muted)
         }
+    }
+
+    /** A pass at the booth: grey, name and plate, and no payment button of any kind. */
+    private fun showPassHolder(view: PassView) {
+        ticket = null
+        binding.resultCard.visibility = View.VISIBLE
+        resetActions()
+        binding.takePaymentButton.visibility = View.GONE
+        banner(words(view.title), passToneColour(view.tone))
+        binding.ticketLine.text = view.plate?.let { words(it) }.orEmpty()
+        binding.ticketDetail.text = view.lines.joinToString(" · ") { words(it) }
     }
 
     private fun banner(text: String, colour: Int) {

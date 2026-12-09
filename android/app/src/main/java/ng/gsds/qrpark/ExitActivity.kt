@@ -93,7 +93,9 @@ class ExitActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         BackendClient.validate(session, text) { reply ->
             busy(false)
             if (reply == CheckReply.SignInAgain) return@validate openSignIn(ended = true)
-            show(flow.onReply(reply))
+            val view = flow.onReply(reply)
+            // PASS-3: a pass answer has its own words (PassRules.kt); everything else, no connection included, stays the ticket's.
+            if (isPassAnswer(reply)) showPassAnswer(passExitView(reply)) else show(view)
         }
     }
 
@@ -106,6 +108,7 @@ class ExitActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
             busy(false)
             flow.onCheckReply()
             if (reply == CheckReply.SignInAgain) return@check openSignIn(ended = true)
+            if (isPassAnswer(reply)) return@check showPassAnswer(passCheckView(reply))
             val view = checkView(reply)
             banner(
                 view.title,
@@ -118,6 +121,12 @@ class ExitActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
             binding.detail.text = view.detail.orEmpty()
             binding.nextButton.visibility = View.VISIBLE
         }
+    }
+
+    private fun showPassAnswer(view: PassView) {
+        showPass(view, binding.banner, binding.note, binding.plate, binding.detail)
+        if (view.kind != PassKind.CANNOT_VERIFY) binding.scanField.text = null
+        binding.nextButton.visibility = View.VISIBLE
     }
 
     private fun show(view: ExitView) {
@@ -145,6 +154,7 @@ class ExitActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         binding.validateButton.isEnabled = !on
         binding.checkButton.isEnabled = !on
         if (on) {
+            hidePassExtras(binding.note, binding.plate)
             binding.banner.visibility = View.GONE
             binding.detail.setText(R.string.checking)
         }
@@ -155,6 +165,7 @@ class ExitActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         flow.next()
         binding.scanField.text = null
         binding.banner.visibility = View.GONE
+        hidePassExtras(binding.note, binding.plate)
         binding.detail.text = ""
         binding.nextButton.visibility = View.GONE
         binding.scanField.requestFocus()

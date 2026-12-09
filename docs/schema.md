@@ -42,12 +42,13 @@ cash or card, exit requires PAID.
 | `payment_status` | `PENDING`, `SUCCESS`, `FAILED`, `ABANDONED`, `DUPLICATE`. A cash payment is SUCCESS when recorded. DUPLICATE: the payment's gateway confirmed a card payment for a ticket already PAID; terminal, not revenue, refunded in that gateway's dashboard |
 | `ticket_payment_status` | `UNPAID`, `PAID` |
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
-| `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation) |
-| `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND` |
-| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED` |
+| `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation; a pass leaving), `ENTRY` (0010, PASS-3: a pass scanned in) |
+| `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND`; 0010 (PASS-3): `PASS_IN`, `PASS_INSIDE`, `PASS_CANCELLED`, `NOT_A_PASS` (ENTRY), `PASS_OUT`, `PASS_OUT_FLAGGED` (EXIT), `PASS_OK` (CHECK), `PASS_EXPIRED` (ENTRY, CHECK), `PASS_NEEDS_NEW_APP` (EXIT, CHECK: an old app's endpoint was sent a pass) |
+| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED` |
 | `pass_period_status` | `UNPAID`, `PAID`, `IMPORTED` (0009, PASS-1; IMPORTED is PASS-IMPORT's). A pass's state is derived: CANCELLED; UNPAID (no paid or imported period); ACTIVE (one covers today's Lagos date); else EXPIRED |
 | `pass_token_reason` | `FIRST_PAYMENT`, `IMPORT`, `REPLACED` (0009; REPLACED is refused by the database) |
 | `stored_file_kind` | `PASS_RECEIPT` (0009) |
+| `pass_unmatched_exit` | `NO_OPEN_ENTRY`, `DUPLICATE_EXIT` (0010, PASS-3): an exit that matched no open visit; DUPLICATE_EXIT when the pass's last GATE exit was 2 minutes ago or less |
 
 ## Functions
 
@@ -56,6 +57,7 @@ cash or card, exit requires PAID.
 | `lagos_day_end(ts timestamptz)` | The start of the next day in Africa/Lagos (UTC+1, no daylight saving) after `ts`. A ticket issued at 23:59:59 Lagos is valid for one second; at 00:00 Lagos it is a new day. Tested at fixed instants |
 | `lagos_date(ts timestamptz)`, `lagos_today()` | 0009. The Africa/Lagos calendar date of an instant (23:30 UTC is already the next day), and today's on the database clock. Tested at fixed instants |
 | `pass_period_end(s date, m int)` | 0009. The last day of a pass period of `m` calendar months starting on `s`: the day before the same day-of-month `m` months later; if that day does not exist, the last day of that month (14 Jan + 1 → 13 Feb; 31 Jan + 1 → 28 Feb 2027, 29 Feb 2028; 1 Jan + 12 → 31 Dec). IMMUTABLE |
+| `pass_valid_on(p uuid, d date)` | 0010. True when a PAID or IMPORTED period of pass `p` covers the Lagos date `d`, the end date included. STABLE. Entry (the statement and its trigger), exit's expired flag and the tests all ask this one function; the midnight boundary is tested through `lagos_date` |
 
 ---
 
@@ -285,9 +287,10 @@ no ticket leaves no trace of itself (tested: the table has no such column).
 |---|---|---|---|
 | id | uuid | no | PK |
 | site_id | uuid | no | FK → site |
-| ticket_id | uuid | yes | FK → ticket. `scan_event_ticket_by_result_check`: null if and only if the result is NOT_FOUND or INVALID_QR |
+| ticket_id | uuid | yes | FK → ticket. `scan_event_ticket_by_result_check` (rebuilt in 0010): set if and only if the result is VALID, ACTIVE, ALREADY_USED, EXPIRED, PAYMENT_REQUIRED or NOT_A_PASS |
+| pass_id | uuid | yes | 0010. (pass_id, site_id) → pass. `scan_event_pass_by_result_check`: set if and only if the result starts `PASS_`. A uuid naming the pass found, never the scanned text |
 | kind | scan_kind | no | |
-| result | scan_result | no | `scan_event_result_by_kind_check`: ACTIVE only for CHECK, VALID only for EXIT; PAYMENT_REQUIRED, ALREADY_USED, EXPIRED, NOT_FOUND and INVALID_QR for either |
+| result | scan_result | no | `scan_event_result_by_kind_check` (rebuilt in 0010): ENTRY records PASS_IN, PASS_INSIDE, PASS_EXPIRED, PASS_CANCELLED, NOT_A_PASS, NOT_FOUND, INVALID_QR; EXIT the ticket results but ACTIVE, plus PASS_OUT, PASS_OUT_FLAGGED, PASS_NEEDS_NEW_APP; CHECK the ticket results but VALID, plus PASS_OK, PASS_EXPIRED, PASS_CANCELLED, PASS_NEEDS_NEW_APP |
 | gate_id | uuid | no | FK → gate (where the scan happened) |
 | operator_id | uuid | no | FK → app_user |
 | device_ref | text | no | The app's installation id, from the `X-Device-Id` header. Record only, never trusted. `scan_event_device_ref_check`: 1–64 characters |
@@ -296,7 +299,7 @@ no ticket leaves no trace of itself (tested: the table has no such column).
 A VALID row is written in the same transaction as the closing `UPDATE
 ticket`, so its `occurred_at` equals the ticket's `validated_at`.
 
-Indexes: `(site_id, occurred_at)`, `(ticket_id)`.
+Indexes: `(site_id, occurred_at)`, `(ticket_id)`, `(pass_id)`.
 
 ## customer_category (PASS-1)
 
@@ -421,7 +424,7 @@ never logged, never in an audit detail.
 | id | uuid | no | PK |
 | pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) (`pass_token_pass_id_site_id_fkey`) |
 | site_id | uuid | no | FK → site |
-| token | text | no | UNIQUE (`pass_token_token_key`). `pass_token_token_check`: `^[A-Za-z0-9_-]{43}$`. The backend also makes sure it is no ticket's token |
+| token | text | no | UNIQUE (`pass_token_token_key`). `pass_token_token_check`: `^[A-Za-z0-9_-]{43}$`. Never a ticket's token: `token_unique_across_tables` (0010, BEFORE INSERT on both `pass_token` and `ticket`) refuses a token the other table holds |
 | reason | pass_token_reason | no | FIRST_PAYMENT (issued when the first period is paid), IMPORT (PASS-IMPORT); REPLACED is refused (replacing a QR is not offered) |
 | issued_at | timestamptz | no | default `now()` |
 | first_printed_at, print_count | timestamptz, integer | — | Each sticker print adds one (`PASS_STICKER_PRINTED`). `pass_token_print_check`: count ≥ 0, first printed time set if and only if count > 0 |
@@ -437,6 +440,41 @@ Rules:
   time never change; the print count only goes up; the first printed time is
   set once; a revoked token stays revoked. `pass_token_no_delete`: never
   deleted.
+
+## pass_visit (PASS-3)
+
+One row per visit of a pass (entry .. exit), or per exit that matched no open
+visit. Written only by the gates (`/scans/entry`, `/scans/exit`) and the
+admin's "Close this visit". Times are the database's `now()`.
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK |
+| site_id, pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) |
+| entered_at | timestamptz | yes | The entry scan's `now()`. Null for an unmatched exit |
+| entry_gate_id, entry_operator_id, entry_device_ref | uuid, uuid, text | yes | All set with `entered_at`, or none (`pass_visit_entry_fields_check`) |
+| exited_at | timestamptz | yes | Null while the visit is open |
+| exit_gate_id, exit_operator_id, exit_device_ref | uuid, uuid, text | yes | A gate exit |
+| closed_by_admin_id, close_reason | uuid, text | yes | An admin's close, with its reason (1–200). `pass_visit_exit_fields_check`: a closed row has exactly one of the gate exit columns and the admin columns |
+| expired_at_exit | boolean | no | default false. The pass was not valid on the Lagos date of a gate exit (`NOT pass_valid_on`). Never set by an admin close |
+| unmatched_exit | pass_unmatched_exit | yes | Set if and only if `entered_at` is null (`pass_visit_kind_check`); such a row is born closed, at a gate |
+| duplicate_of_visit_id | uuid | yes | FK → pass_visit, of the same pass. Set if and only if DUPLICATE_EXIT |
+| created_at | timestamptz | no | default `now()` |
+
+Rules:
+- `pass_visit_one_open`: `UNIQUE (pass_id) WHERE exited_at IS NULL`. The same
+  sticker cannot be inside twice. Entry is ONE statement, `INSERT ... SELECT
+  ... WHERE not cancelled AND pass_valid_on(today) ON CONFLICT (pass_id) WHERE
+  exited_at IS NULL DO NOTHING`.
+- `pass_visit_insert_guard` (BEFORE INSERT): times equal `now()`; an entry
+  only for a pass not cancelled and valid today; an entry is born open; never
+  inserted admin-closed; a duplicate repeats a visit of the same pass.
+- `pass_visit_guard` (BEFORE UPDATE): the only change is the close of an open
+  visit, once, at `now()`; the entry side never changes; a closed row never
+  changes. `pass_visit_no_delete`: never deleted.
+- `pass_visit_order_check`: exit not before entry.
+- Indexes: `(site_id, entered_at)`, `(site_id, exited_at)`,
+  `(pass_id, exited_at)`, and `pass_visit_flagged_idx` (expired or unmatched).
 
 ## audit_log
 
@@ -478,3 +516,4 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0007_payment_provider` | PAY-2 | `payment_provider` enum; `payment.provider`, `gateway_reference`, `gateway_event`. Every existing CARD row backfilled to PAYSTACK BEFORE the new rules (cash stays NULL); then `payment_provider_iff_card`, `payment_provider_answer_check`, `payment_provider_gateway_check`, `payment_cash_check` and `payment_duplicate_check` replaced, and `payment_guard` replaced (provider never changes; gateway_reference set once). Proved on a database already holding Paystack card rows in every status, cash rows and DUPLICATE rows (PAY-2 evidence) |
 | `0008_monnify_transfer` | TRANSFER-1 | `payment_method` gains ONLINE and TRANSFER; `audit_action` gains PAYMENT_ATTENTION_HANDLED; new `payment_attention_reason`; `site_setting.transfer_window_minutes` (default 15, CHECK 5–40); payment attention columns, FK and `payment_attention_idx`; `payment_provider_iff_card` replaced by `payment_provider_iff_not_cash`; `payment_method_provider_check`, `payment_online_unconfirmed_check`, `payment_transfer_confirmed_check`, `payment_attention_check` added; `payment_duplicate_check` widened to TRANSFER; `payment_guard` replaced (the method rule and the attention rules). Adds only: existing rows (CASH, and CARD on Paystack or Monnify) meet every new rule unchanged |
 | `0009_passes` | PASS-1 | Passes. New enums `pass_period_status`, `pass_token_reason`, `stored_file_kind`; `audit_action` and `payment_attention_reason` gain the PASS-1 values; functions `lagos_date`, `lagos_today`, `pass_period_end`; tables `customer_category`, `stored_file`, `pass`, `pass_period`, `pass_token` with their checks, indexes and guards; `payment.ticket_id` and `gate_id` nullable, `payment.pass_period_id` with the amount key, `payment_one_subject_check`, `payment_gate_iff_ticket_check`, one SUCCESS and one PENDING per pass period, `payment_pass_insert_guard`; `payment_one_pending_per_operator` rebuilt for ticket payments only; `payment_guard` replaced (`pass_period_id` never changes); `site_setting.pass_min_amount_kobo`. Adds only: existing rows (every payment has a ticket and a booth) meet every new rule unchanged |
+| `0010_pass_gates` | PASS-3 | Gates. `scan_kind` gains ENTRY; `scan_result` the pass results; `audit_action` PASS_VISIT_CLOSED; new enum `pass_unmatched_exit`; function `pass_valid_on`; table `pass_visit` with its checks, `pass_visit_one_open`, indexes and guards; `scan_event.pass_id` with its key and index; `scan_event_result_by_kind_check` and `scan_event_ticket_by_result_check` rebuilt (the same rule for ticket results), `scan_event_pass_by_result_check` added; `token_unique_across_tables` on `ticket` and `pass_token` (the migration stops if a token is already in both). New values are compared as text, so one file is enough. Adds only: existing scan rows meet the rebuilt checks unchanged |

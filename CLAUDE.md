@@ -146,11 +146,18 @@ it.
   `NOT_FOUND` (well-formed token, no ticket).
   For a pass (PASS-3): `PASS_IN` (entry: recorded inside) · `PASS_OUT` (exit:
   visit closed) · `PASS_OUT_FLAGGED` (exit allowed; expired, no open entry, or
-  a second exit (DUPLICATE_EXIT); shown to the admin) · `PASS_INSIDE` (entry
-  refused: already inside, show since when and which gate) · `PASS_EXPIRED`
-  (entry refused) · `PASS_OK` (check only: valid today, show inside or
-  outside). `INVALID_QR` and `NOT_FOUND` as for tickets. Every exit and entry
-  device must run an APK that knows these results before the first sticker is
+  a second gate exit within 2 minutes (DUPLICATE_EXIT, shown as "Exit already
+  recorded at hh:mm", not as an error); shown to the admin) · `PASS_INSIDE`
+  (entry refused: already inside, show since when and which gate) ·
+  `PASS_EXPIRED` (entry refused) · `PASS_CANCELLED` (entry refused; cannot
+  happen while a cancelled pass has no QR) · `PASS_OK` (check only: valid
+  today, show inside or outside) · `NOT_A_PASS` (entry: a ticket, nothing
+  recorded but the scan) · `PASS_NEEDS_NEW_APP` (an old app scanned a pass: it
+  shows "Cannot verify"; nothing changed). `INVALID_QR` and `NOT_FOUND` as for
+  tickets. The gates use their own endpoints (`/scans/entry`, `/scans/exit`,
+  `/scans/check`), called only by the PASS-3 APK; the old ticket endpoints
+  answer a pass `PASS_NEEDS_NEW_APP` and never touch a visit. Every entry,
+  exit and booth device must run the PASS-3 APK before the first sticker is
   handed out; an older APK shows "Cannot verify".
 - **No connection, no exit approval.** If the backend cannot be reached, the
   exit screen says it cannot verify and never shows "Valid". There is no

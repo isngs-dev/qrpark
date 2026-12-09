@@ -38,11 +38,26 @@ export interface Inspected {
   usedBy: { id: string; name: string; username: string } | null;
 }
 
+export type TicketScanResult = 'VALID' | 'ACTIVE' | 'PAYMENT_REQUIRED' | 'ALREADY_USED' | 'EXPIRED' | 'NOT_FOUND' | 'INVALID_QR';
+/** PASS-3. NOT_A_PASS names its ticket; every PASS_ result names its pass (scan_event_pass_by_result_check). */
+export type PassScanResult =
+  | 'PASS_IN'
+  | 'PASS_OUT'
+  | 'PASS_OUT_FLAGGED'
+  | 'PASS_INSIDE'
+  | 'PASS_EXPIRED'
+  | 'PASS_CANCELLED'
+  | 'PASS_OK'
+  | 'PASS_NEEDS_NEW_APP'
+  | 'NOT_A_PASS';
+
 export interface ScanRecord {
   siteId: string;
   ticketId: string | null;
-  kind: 'CHECK' | 'EXIT';
-  result: 'VALID' | 'ACTIVE' | 'PAYMENT_REQUIRED' | 'ALREADY_USED' | 'EXPIRED' | 'NOT_FOUND' | 'INVALID_QR';
+  /** PASS-3: the pass a scan found; never together with a ticket. */
+  passId?: string | null;
+  kind: 'CHECK' | 'EXIT' | 'ENTRY';
+  result: TicketScanResult | PassScanResult;
   gateId: string;
   operatorId: string;
   deviceRef: string;
@@ -120,8 +135,8 @@ export class ScanStore {
   /** The scan_event row, at the database's now(). Never the scanned text. */
   async record(db: Db, input: ScanRecord): Promise<{ occurredAt: Date }> {
     const rows = await db.$queryRawUnsafe<Array<{ occurred_at: Date }>>(
-      `INSERT INTO scan_event (id, site_id, ticket_id, kind, result, gate_id, operator_id, device_ref, occurred_at)
-       VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::scan_kind, $4::scan_result, $5::uuid, $6::uuid, $7, now())
+      `INSERT INTO scan_event (id, site_id, ticket_id, pass_id, kind, result, gate_id, operator_id, device_ref, occurred_at)
+       VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $8::uuid, $3::scan_kind, $4::scan_result, $5::uuid, $6::uuid, $7, now())
        RETURNING occurred_at`,
       input.siteId,
       input.ticketId,
@@ -130,6 +145,7 @@ export class ScanStore {
       input.gateId,
       input.operatorId,
       input.deviceRef,
+      input.passId ?? null,
     );
     return { occurredAt: rows[0].occurred_at };
   }

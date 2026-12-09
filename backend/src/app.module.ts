@@ -28,12 +28,15 @@ import { TicketIssuer } from './tickets/ticket-issuer';
 import { TicketsController } from './tickets/tickets.controller';
 import { TicketsService } from './tickets/tickets.service';
 import { ScanStore } from './scans/scan-store';
-import { ScansController } from './scans/scans.controller';
+import { GateScansController, ScansController } from './scans/scans.controller';
+import { PassGateStore } from './scans/pass-gate-store';
 import { ScansService } from './scans/scans.service';
 import { ReportsController } from './reports/reports.controller';
 import { ReportsService } from './reports/reports.service';
 import { PassesController } from './passes/passes.controller';
 import { PassesService } from './passes/passes.service';
+import { PassVisitsController } from './passes/pass-visits.controller';
+import { PassVisitsService } from './passes/pass-visits.service';
 import { ReceiptStore } from './passes/receipt-store';
 
 @Module({
@@ -48,8 +51,10 @@ import { ReceiptStore } from './passes/receipt-store';
     PaystackController,
     TicketsController,
     ScansController,
+    GateScansController,
     ReportsController,
     PassesController,
+    PassVisitsController,
   ],
   providers: [
     ReportsService,
@@ -82,9 +87,11 @@ import { ReceiptStore } from './passes/receipt-store';
     TicketIssuer,
     TicketsService,
     ScanStore,
+    PassGateStore,
     ScansService,
     ReceiptStore,
     PassesService,
+    PassVisitsService,
     // Every endpoint is authenticated and role-checked unless it opts out
     // with @Public(). Enforced here, not in any client.
     { provide: APP_GUARD, useClass: AuthGuard },

@@ -46,6 +46,7 @@ class EntryActivity : AppCompatActivity() {
         binding.todayButton.setOnClickListener { startActivity(TicketsActivity.today(this)) }
         binding.findButton.setOnClickListener { startActivity(TicketsActivity.lookup(this)) }
         binding.checkButton.setOnClickListener { startActivity(Intent(this, CheckActivity::class.java)) }
+        binding.passButton.setOnClickListener { openPassEntry() }
         binding.signOutButton.setOnClickListener {
             BackendClient.logout(session) {}
             openSignIn(ended = false)

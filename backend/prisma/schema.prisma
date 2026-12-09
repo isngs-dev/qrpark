@@ -93,6 +93,7 @@ enum PaymentAttentionReason {
   REJECTED
 
   PASS_CANCELLED // PASS-1: Monnify confirmed a payment for a pass cancelled meanwhile; never PAID, never lost
+
   @@map("payment_attention_reason")
 }
 
@@ -137,7 +138,8 @@ enum TicketValidationStatus {
 
 enum ScanKind {
   CHECK // read-only, any operator job
-  EXIT // the single-use validation
+  EXIT // the single-use validation (a ticket) or a pass leaving
+  ENTRY // PASS-3: a pass scanned in at an entry gate
 
   @@map("scan_kind")
 }
@@ -151,8 +153,26 @@ enum ScanResult {
   INVALID_QR
   NOT_FOUND
   PAYMENT_REQUIRED
+  // PASS-3 (scan_event_result_by_kind_check says which kind records which)
+  PASS_IN
+  PASS_OUT
+  PASS_OUT_FLAGGED
+  PASS_INSIDE
+  PASS_EXPIRED
+  PASS_CANCELLED
+  PASS_OK
+  PASS_NEEDS_NEW_APP // an old app scanned a pass: shown as Cannot verify, nothing changed
+  NOT_A_PASS // a ticket on the pass entry screen: nothing recorded but the scan
 
   @@map("scan_result")
+}
+
+// PASS-3: an exit that matched no open visit.
+enum PassUnmatchedExit {
+  NO_OPEN_ENTRY
+  DUPLICATE_EXIT // within 2 minutes of the pass's last GATE exit
+
+  @@map("pass_unmatched_exit")
 }
 
 enum AuditAction {
@@ -182,6 +202,7 @@ enum AuditAction {
   PASS_CASH_CONFIRMED
   PASS_STICKER_PRINTED
   PASS_CANCELLED
+  PASS_VISIT_CLOSED // PASS-3: an admin closed a visit left open (a missed exit scan)
 
   @@map("audit_action")
 }
@@ -209,6 +230,7 @@ model Site {
   passes             Pass[]
   passPeriods        PassPeriod[]
   passTokens         PassToken[]
+  passVisits         PassVisit[]
 
   @@map("site")
 }
@@ -263,6 +285,8 @@ model Gate {
   entryTickets     Ticket[]    @relation("TicketEntryGate")
   validatedTickets Ticket[]    @relation("TicketValidatedGate")
   scanEvents       ScanEvent[]
+  passEntries      PassVisit[] @relation("PassVisitEntryGate")
+  passExits        PassVisit[] @relation("PassVisitExitGate")
 
   @@unique([siteId, code])
   @@map("gate")
@@ -311,6 +335,9 @@ model AppUser {
   passesCancelled  Pass[]       @relation("PassCancelledBy")
   periodsCreated   PassPeriod[] @relation("PassPeriodCreatedBy")
   tokensRevoked    PassToken[]  @relation("PassTokenRevokedBy")
+  passEntries      PassVisit[]  @relation("PassVisitEntryOperator")
+  passExits        PassVisit[]  @relation("PassVisitExitOperator")
+  passVisitsClosed PassVisit[]  @relation("PassVisitClosedBy")
 
   @@index([siteId, username])
   @@map("app_user")
@@ -417,8 +444,10 @@ model Pass {
   cancelledBy   AppUser?  @relation("PassCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
   cancelReason  String?   @map("cancel_reason")
 
-  periods PassPeriod[]
-  tokens  PassToken[]
+  periods    PassPeriod[]
+  tokens     PassToken[]
+  visits     PassVisit[]
+  scanEvents ScanEvent[]
 
   @@unique([id, siteId])
   @@index([siteId, createdAt])
@@ -555,7 +584,7 @@ model Payment {
   // ticket (id, fee_kobo).
   // PASS-1: a payment is for a ticket OR a pass period (payment_one_subject_check).
   ticketId   String? @map("ticket_id") @db.Uuid
-  amountKobo Int    @map("amount_kobo")
+  amountKobo Int     @map("amount_kobo")
   ticket     Ticket? @relation("TicketPayments", fields: [ticketId, amountKobo], references: [id, feeKobo], onDelete: Restrict, onUpdate: Restrict)
 
   method PaymentMethod
@@ -578,7 +607,7 @@ model Payment {
   passPeriodId String?      @map("pass_period_id") @db.Uuid
   passPeriod   PassPeriod?  @relation("PassPeriodPayments", fields: [passPeriodId, amountKobo], references: [id, amountKobo], onDelete: Restrict, onUpdate: Restrict)
   paidPeriods  PassPeriod[] @relation("PassPeriodPaidPayment")
-  deviceRef  String  @map("device_ref")
+  deviceRef    String       @map("device_ref")
 
   status PaymentStatus @default(PENDING)
 
@@ -641,6 +670,10 @@ model ScanEvent {
   ticketId String? @map("ticket_id") @db.Uuid
   ticket   Ticket? @relation(fields: [ticketId], references: [id], onDelete: Restrict)
 
+  // PASS-3: the pass a scan found (never with a ticket; scan_event_pass_by_result_check).
+  passId String? @map("pass_id") @db.Uuid
+  pass   Pass?   @relation(fields: [passId, siteId], references: [id, siteId], onDelete: Restrict)
+
   kind   ScanKind
   result ScanResult
 
@@ -656,7 +689,51 @@ model ScanEvent {
 
   @@index([siteId, occurredAt])
   @@index([ticketId])
+  @@index([passId])
   @@map("scan_event")
+}
+
+// PASS-3: one row per visit of a pass (entry .. exit), or per exit that matched
+// no open visit. One open visit per pass (pass_visit_one_open, a partial unique
+// index). Times are the database's; only the close ever changes a row
+// (pass_visit_guard); nothing is deleted. docs/schema.md, "pass_visit".
+model PassVisit {
+  id     String @id @default(uuid()) @db.Uuid
+  siteId String @map("site_id") @db.Uuid
+  site   Site   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  passId String @map("pass_id") @db.Uuid
+  pass   Pass   @relation(fields: [passId, siteId], references: [id, siteId], onDelete: Restrict)
+
+  enteredAt       DateTime? @map("entered_at") @db.Timestamptz(6)
+  entryGateId     String?   @map("entry_gate_id") @db.Uuid
+  entryGate       Gate?     @relation("PassVisitEntryGate", fields: [entryGateId], references: [id], onDelete: Restrict)
+  entryOperatorId String?   @map("entry_operator_id") @db.Uuid
+  entryOperator   AppUser?  @relation("PassVisitEntryOperator", fields: [entryOperatorId], references: [id], onDelete: Restrict)
+  entryDeviceRef  String?   @map("entry_device_ref")
+
+  exitedAt       DateTime? @map("exited_at") @db.Timestamptz(6)
+  exitGateId     String?   @map("exit_gate_id") @db.Uuid
+  exitGate       Gate?     @relation("PassVisitExitGate", fields: [exitGateId], references: [id], onDelete: Restrict)
+  exitOperatorId String?   @map("exit_operator_id") @db.Uuid
+  exitOperator   AppUser?  @relation("PassVisitExitOperator", fields: [exitOperatorId], references: [id], onDelete: Restrict)
+  exitDeviceRef  String?   @map("exit_device_ref")
+
+  closedByAdminId String?  @map("closed_by_admin_id") @db.Uuid
+  closedByAdmin   AppUser? @relation("PassVisitClosedBy", fields: [closedByAdminId], references: [id], onDelete: Restrict)
+  closeReason     String?  @map("close_reason")
+
+  expiredAtExit      Boolean            @default(false) @map("expired_at_exit")
+  unmatchedExit      PassUnmatchedExit? @map("unmatched_exit")
+  duplicateOfVisitId String?            @map("duplicate_of_visit_id") @db.Uuid
+  duplicateOf        PassVisit?         @relation("PassVisitDuplicateOf", fields: [duplicateOfVisitId], references: [id], onDelete: Restrict)
+  duplicates         PassVisit[]        @relation("PassVisitDuplicateOf")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([siteId, enteredAt])
+  @@index([siteId, exitedAt])
+  @@index([passId, exitedAt])
+  @@map("pass_visit")
 }
 
 // Who did what, when, to which record. Append-only: a trigger in 0001_init

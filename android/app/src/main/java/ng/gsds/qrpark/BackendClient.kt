@@ -87,11 +87,15 @@ object BackendClient {
         authed(session, "POST", "/tickets/reprint", JSONObject().put("ticketId", ticketId), then)
 
     fun check(session: Session, scanned: String, then: (CheckReply) -> Unit) =
-        authed(session, "POST", "/tickets/check", JSONObject().put("token", scanned)) { reply -> then(checkReplyOf(reply)) }
+        authed(session, "POST", "/scans/check", JSONObject().put("token", scanned)) { reply -> then(checkReplyOf(reply)) }
 
     /** Exit: the one conditional update (docs/api.md). The same reply shape as check. */
     fun validate(session: Session, scanned: String, then: (CheckReply) -> Unit) =
-        authed(session, "POST", "/tickets/validate", JSONObject().put("token", scanned)) { reply -> then(checkReplyOf(reply)) }
+        authed(session, "POST", "/scans/exit", JSONObject().put("token", scanned)) { reply -> then(checkReplyOf(reply)) }
+
+    /** PASS-3: a pass scanned in at an entry gate (ENTRY_OPERATOR). */
+    fun entry(session: Session, scanned: String, then: (CheckReply) -> Unit) =
+        authed(session, "POST", "/scans/entry", JSONObject().put("token", scanned)) { reply -> then(checkReplyOf(reply)) }
 
     // --------------------------------------------------------------- booth
 
@@ -221,8 +225,37 @@ object BackendClient {
             usedByName = json.optJSONObject("usedBy")?.optStringOrNull("name"),
             usedByYou = json.optBoolean("usedByYou", false),
             ticket = ticket?.let(::summaryOf),
+            pass = json.optJSONObject("pass")?.let(::passOf),
+            passExtra = if (json.optString("result").startsWith("PASS_")) passExtraOf(json) else null,
         )
     }
+
+    /** PASS-3: the five fields an operator may see of a pass, or null if they cannot be read. */
+    fun passOf(json: JSONObject): PassSummary? = try {
+        PassSummary(
+            holderName = json.getString("holderName"),
+            customerCategory = json.optJSONObject("customerCategory")?.optStringOrNull("name").orEmpty(),
+            plate = json.getString("plate"),
+            vehicleType = json.optString("vehicleType"),
+            validUntil = json.optStringOrNull("validUntil"),
+        )
+    } catch (_: JSONException) {
+        null
+    }
+
+    fun passExtraOf(json: JSONObject): PassExtra = PassExtra(
+        flag = json.optStringOrNull("flag"),
+        alsoExpired = json.optBoolean("alsoExpired", false),
+        previousExitAt = json.optStringOrNull("previousExitAt"),
+        previousExitGate = json.optJSONObject("previousExitGate")?.optStringOrNull("name"),
+        enteredAt = json.optStringOrNull("enteredAt"),
+        entryGate = json.optJSONObject("entryGate")?.optStringOrNull("name"),
+        insideSince = json.optStringOrNull("insideSince"),
+        insideByYou = json.optBoolean("insideByYou", false),
+        inside = if (json.has("inside")) json.optBoolean("inside") else null,
+        validUntil = json.optStringOrNull("validUntil"),
+        validFrom = json.optStringOrNull("validFrom"),
+    )
 
     // ------------------------------------------------------------- transport
 

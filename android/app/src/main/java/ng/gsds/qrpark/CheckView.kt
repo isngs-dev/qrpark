@@ -1,6 +1,6 @@
 package ng.gsds.qrpark
 
-/** What came back from POST /tickets/check. */
+/** What came back from a check or a validation (PASS-3: POST /scans/check, /scans/exit, /scans/entry). */
 sealed interface CheckReply {
     data class Result(
         val result: String,
@@ -12,6 +12,10 @@ sealed interface CheckReply {
         val usedByYou: Boolean = false,
         /** The ticket summary (never the token); the booth acts on its id. */
         val ticket: BoothTicket? = null,
+        /** PASS-3: a pass answer's five operator fields (PassRules.kt); null for a ticket. */
+        val pass: PassSummary? = null,
+        /** PASS-3: a pass answer's extra fields; null for a ticket. */
+        val passExtra: PassExtra? = null,
     ) : CheckReply
 
     /** 400: the backend's message (for example the location does not allow it). */

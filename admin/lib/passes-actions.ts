@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { api } from './api';
 import { koboFromNaira, naira } from './config-types';
+import { closeReason, CLOSE_REASON_MAX } from './pass-visits-types';
 import {
   RECEIPT_MAX_BYTES,
   isId,
@@ -37,6 +38,27 @@ const AMOUNT_HELP = 'Enter the amount in naira, for example 15000 or 15,000.50.'
 function refresh(passId?: string) {
   revalidatePath('/passes');
   if (passId) revalidatePath(`/passes/${passId}`);
+}
+
+// ------------------------------------------------------------- pass visits (PASS-3)
+
+/**
+ * "Close this visit": a visit left open by a missed exit scan. A reason is
+ * required (1 to 200 characters); the backend closes it in one conditional
+ * update, audits it with the reason, and refuses a visit already closed.
+ * An admin close does not start the 2-minute duplicate window at the gates.
+ */
+export async function closePassVisit(_p: ActionState, form: FormData): Promise<ActionState> {
+  const visitId = text(form, 'visitId');
+  const passId = text(form, 'passId');
+  if (!isId(visitId) || !isId(passId)) return { error: 'Unknown visit.' };
+  const reason = closeReason(text(form, 'reason'));
+  if (!reason) return { error: `Give a reason (at most ${CLOSE_REASON_MAX} characters): it is kept in the audit log.` };
+  const result = await api(`/admin/pass-visits/${visitId}/close`, { method: 'POST', body: { reason } });
+  if (!result.ok) return { error: result.message };
+  revalidatePath('/pass-visits');
+  refresh(passId);
+  return { saved: 'Visit closed. Recorded with your name and reason.' };
 }
 
 // ------------------------------------------------------------- customer categories
