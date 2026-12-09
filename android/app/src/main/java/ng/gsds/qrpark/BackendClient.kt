@@ -117,6 +117,7 @@ object BackendClient {
                     paymentId = json.optStringOrNull("id"),
                     // Held in memory by the booth screen, opened only if it is Paystack's https checkout.
                     checkoutUrl = json.optStringOrNull("authorizationUrl"),
+                    provider = json.optStringOrNull("provider"),
                 )
                 reply.status == 503 && paymentId != null -> PayReply.Ok("PENDING", null, paymentId, null)
                 reply.status in 400..499 || reply.status == 502 ->
@@ -134,7 +135,11 @@ object BackendClient {
                 when {
                     reply.status == null -> PollReply.NoConnection
                     reply.status == 404 -> PollReply.NotFound
-                    reply.ok && json != null -> PollReply.Ok(json.optString("status"), json.optJSONObject("ticket")?.let(::summaryOf))
+                    reply.ok && json != null -> PollReply.Ok(
+                        json.optString("status"),
+                        json.optJSONObject("ticket")?.let(::summaryOf),
+                        json.optStringOrNull("provider"),
+                    )
                     else -> PollReply.ServerError
                 },
             )

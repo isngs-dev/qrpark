@@ -138,7 +138,10 @@ test('an amount below or above ours is never PAID', async () => {
     const after = await rows(payment.id, ticket.id);
     assert.equal(after.payment.status, 'PENDING', `delta ${delta}`);
     assert.equal(after.ticket.paymentStatus, 'UNPAID', `delta ${delta}`);
-    assert.ok(t.logs.some((l) => l.includes('AMOUNT_MISMATCH') && l.includes(payment.reference)));
+    // TRANSFER-1: money received that is not ours goes to the attention list (never PAID).
+    const marked = await t.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+    assert.equal(marked.attentionReason, delta < 0 ? 'PART_PAYMENT' : 'OVER_PAYMENT', `delta ${delta}`);
+    assert.ok(t.logs.some((l) => /AMOUNT_MISMATCH|ATTENTION_/.test(l) && l.includes(payment.reference)));
     await clearPending(t, t.users.booth.id);
   }
 });
@@ -424,6 +427,69 @@ test('the idempotency key replays across a setting change: the same payment, nev
   const again = await startCard(t, t.users.booth.id, { ticketId: ticket.id, idempotencyKey: key });
   assert.equal((again.body as { id: string }).id, (first.body as { id: string }).id);
   assert.equal(await t.prisma.payment.count({ where: { ticketId: ticket.id } }), 1);
+});
+
+// ------------------------------------------------------------------ TRANSFER-1: the webhook tests
+// Here, not in transfer.lifecycle.test.ts: webhook tests run one at a time in
+// this file (beforeEach clears the shared per-address limit). Before the
+// server-start tests below: those boot a second app without logging, which
+// silences the shared logger for any test after them.
+
+test('TRANSFER-1: the method is never read from a webhook body: a signed webhook saying ACCOUNT_TRANSFER, a verify saying CARD -> CARD', async () => {
+  const { ticket, payment } = await startWith('monnify');
+  t.monnify.verifyAnswers.set(payment.reference, monnifyAnswer(payment.reference, payment.amountKobo, { paymentMethod: 'CARD' }));
+  const body = JSON.stringify({
+    eventType: 'SUCCESSFUL_TRANSACTION',
+    eventData: { paymentReference: payment.reference, paymentStatus: 'PAID', paymentMethod: 'ACCOUNT_TRANSFER', amountPaid: payment.amountKobo / 100 },
+  });
+  assert.equal((await postMonnify(body, signMonnify(body))).status, 200);
+  const after = await rows(payment.id, ticket.id);
+  assert.equal(after.payment.status, 'SUCCESS');
+  assert.equal(after.payment.method, 'CARD');
+  // And a Monnify settle offered as a "webhook" source is refused outright.
+  const other = await startWith('monnify');
+  const data = monnifyAnswer(other.payment.reference, other.payment.amountKobo, { paymentMethod: 'ACCOUNT_TRANSFER' }).data!;
+  assert.equal(await settlement.settleSuccess(other.payment.reference, data, 'webhook', 'MONNIFY'), 'wrong-source');
+  assert.equal((await rows(other.payment.id, other.ticket.id)).payment.status, 'PENDING');
+});
+
+test('TRANSFER-1: condition 1 of STEP 2: a signed REJECTED_PAYMENT only creates an attention row: status and amount unchanged; nothing on a confirmed payment', async () => {
+  const { ticket, payment } = await startWith('monnify');
+  const body = (reference: string) =>
+    JSON.stringify({
+      eventType: 'REJECTED_PAYMENT',
+      eventData: {
+        paymentReference: reference,
+        amount: 100,
+        paymentSourceInformation: { amountPaid: 40, bankCode: '50515' },
+        paymentRejectionInformation: { rejectionReason: 'UNDER_PAYMENT', expectedAmount: 100 },
+      },
+    });
+  const asked = t.monnify.verifyCalls.length;
+  assert.equal((await postMonnify(body(payment.reference), signMonnify(body(payment.reference)))).status, 200);
+  const after = await rows(payment.id, ticket.id);
+  assert.equal(after.payment.attentionReason, 'REJECTED');
+  assert.equal(after.payment.attentionAmountPaidKobo, 4_000);
+  assert.equal(after.payment.status, 'PENDING');
+  assert.equal(after.payment.amountKobo, payment.amountKobo);
+  assert.equal(after.ticket.paymentStatus, 'UNPAID');
+  assert.equal(t.monnify.verifyCalls.length, asked, 'a rejection never asks for a settle');
+
+  // An unsigned one is refused and records nothing.
+  await clearPending(t, t.users.booth.id);
+  const other = await startWith('monnify');
+  const unsigned = await postMonnify(body(other.payment.reference), null);
+  assert.equal(unsigned.status, 401);
+  assert.equal((await rows(other.payment.id, other.ticket.id)).payment.attentionReason, null);
+
+  // On a payment already confirmed: nothing recorded, an ERROR logged.
+  t.monnify.verifyAnswers.set(other.payment.reference, monnifyAnswer(other.payment.reference, other.payment.amountKobo, { paymentMethod: 'CARD' }));
+  await settlement.verifyAndApply(other.payment.reference);
+  assert.equal((await postMonnify(body(other.payment.reference), signMonnify(body(other.payment.reference)))).status, 200);
+  const confirmed = await rows(other.payment.id, other.ticket.id);
+  assert.equal(confirmed.payment.status, 'SUCCESS');
+  assert.equal(confirmed.payment.attentionReason, null);
+  assert.ok(t.logs.some((l) => l.includes('MONNIFY_REJECTED') && l.includes(other.payment.reference)));
 });
 
 // ------------------------------------------------------------------ logs, and starting the server

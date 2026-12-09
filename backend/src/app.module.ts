@@ -17,6 +17,8 @@ import { GatewayRegistry } from './gateways/payment-gateway';
 import { assertPaymentConfig } from './gateways/payment-config';
 import { MonnifyGateway } from './monnify/monnify.gateway';
 import { MonnifyController } from './monnify/monnify.controller';
+import { AttentionController } from './payments/attention.controller';
+import { AttentionService } from './payments/attention.service';
 import { PublicThrottle } from './monnify/public-throttle';
 import { PaymentsController } from './payments/payments.controller';
 import { PaymentsService } from './payments/payments.service';
@@ -39,6 +41,7 @@ import { ReportsService } from './reports/reports.service';
     UsersController,
     PaymentsController,
     MonnifyController,
+    AttentionController,
     PaystackController,
     TicketsController,
     ScansController,
@@ -69,6 +72,7 @@ import { ReportsService } from './reports/reports.service';
     GatewayRegistry,
     PublicThrottle,
     SettlementService,
+    AttentionService,
     PaymentsService,
     ReconciliationService,
     TicketIssuer,

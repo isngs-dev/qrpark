@@ -26,7 +26,7 @@ class BoothRulesTest {
     @Test
     fun `a looked-up ticket shows Paid, Already used, Expired, or Take payment with the backend's fee`() {
         assertEquals(BoothView.Paid(ticket("PAID", "CASH")), boothView(ticket("PAID", "CASH")))
-        assertEquals("Paid (cash, 07 Nov 2026 14:20)", (boothView(ticket("PAID", "CASH")) as BoothView.Paid).line)
+        assertEquals("Paid in cash (07 Nov 2026 14:20)", (boothView(ticket("PAID", "CASH")) as BoothView.Paid).line)
         assertEquals(BoothView.AlreadyUsed(ticket("VALIDATED")), boothView(ticket("VALIDATED")))
         assertEquals(BoothView.Expired(ticket("EXPIRED")), boothView(ticket("EXPIRED")))
         val take = boothView(ticket("UNPAID"))
@@ -99,7 +99,7 @@ class BoothRulesTest {
 
     @Test
     fun `waiting texts are plain`() {
-        assertEquals("Waiting for Paystack to confirm…", CardView.Waiting(false, false).text)
+        assertEquals("Waiting for the payment to be confirmed…", CardView.Waiting(false, false).text)
         assertEquals("Not confirmed yet — still checking", CardView.Waiting(true, true).text)
     }
 
@@ -238,5 +238,52 @@ class BoothRulesTest {
         )) {
             assertFalse(bad, isApprovedCheckout(bad))
         }
+    }
+
+    // ------------------------------------------------ TRANSFER-1
+
+    @Test
+    fun `how it was paid comes from the server's word - by card, by transfer, in cash`() {
+        assertEquals("Paid by card (07 Nov 2026 14:20)", BoothView.Paid(ticket("PAID", "CARD")).line)
+        assertEquals("Paid by transfer (07 Nov 2026 14:20)", BoothView.Paid(ticket("PAID", "TRANSFER")).line)
+        assertEquals("Paid in cash (07 Nov 2026 14:20)", BoothView.Paid(ticket("PAID", "CASH")).line)
+    }
+
+    @Test
+    fun `an unknown, lower-case or missing method says just Paid, never a guess`() {
+        for (m in listOf("ONLINE", "transfer", "USSD", "", null)) {
+            assertEquals(m.toString(), "Paid", paidBy(m))
+        }
+    }
+
+    @Test
+    fun `the method word never makes a ticket Paid - only the backend's state does`() {
+        assertFalse(isPaid(boothView(ticket("UNPAID", "TRANSFER"))))
+        assertFalse(isPaid(cashView(PayReply.Ok(status = "SUCCESS", ticket = ticket("UNPAID", "TRANSFER")))))
+        assertFalse(cardView(PollReply.Ok("PENDING", ticket("PAID", "TRANSFER"), "MONNIFY"), 1_000) is CardView.Paid)
+    }
+
+    @Test
+    fun `the transfer warning is the decided text, for a Monnify payment only`() {
+        assertEquals("If the customer has already sent the transfer, wait; do not take cash.", TRANSFER_WAIT_WARNING)
+        assertTrue(showsTransferWarning("MONNIFY"))
+        for (p in listOf("PAYSTACK", null, "", "monnify")) assertFalse(p.toString(), showsTransferWarning(p))
+    }
+
+    @Test
+    fun `the online texts name no gateway`() {
+        for (text in listOf(CARD_FAILED, CARD_ABANDONED, CARD_DUPLICATE, CARD_CANCELLED, CARD_CANCELLED_FORCED, CANNOT_CONFIRM_WARNING,
+            CardView.Waiting(false, false).text)) {
+            assertFalse(text, text.contains("Paystack") || text.contains("Monnify"))
+        }
+    }
+
+    @Test
+    fun `the booth has one Pay online button`() {
+        val strings = java.io.File("src/main/res/values/strings.xml").readText()
+        val layout = java.io.File("src/main/res/layout/activity_booth.xml").readText()
+        assertTrue(strings.contains("<string name=\"pay_online\">Pay online</string>"))
+        assertTrue(layout.contains("@string/pay_online"))
+        assertFalse(strings.contains("<string name=\"card\">"))
     }
 }

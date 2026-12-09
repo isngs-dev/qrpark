@@ -185,7 +185,7 @@ export async function rawInsertPayment(
   fx: Fixture,
   ticketId: string,
   o: {
-    method?: 'CASH' | 'CARD';
+    method?: 'CASH' | 'CARD' | 'ONLINE' | 'TRANSFER';
     status?: string;
     amountKobo?: number;
     reference?: string;
@@ -219,7 +219,7 @@ export async function rawInsertPayment(
     o.amountKobo ?? 50_000,
     status,
     o.paystackEvent ?? false,
-    o.provider === undefined ? (method === 'CARD' ? 'PAYSTACK' : null) : o.provider,
+    o.provider === undefined ? (method === 'CARD' ? 'PAYSTACK' : method === 'CASH' ? null : 'MONNIFY') : o.provider,
     o.gatewayEvent ?? false,
     o.gatewayReference ?? null,
   );

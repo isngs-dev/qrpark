@@ -54,7 +54,7 @@ const initOk = (over: Record<string, unknown> = {}) =>
   json(200, {
     requestSuccessful: true,
     responseCode: '0',
-    responseBody: { transactionReference: 'MNFY|20261202|000001', paymentReference: REF, apiKey: env.MONNIFY_API_KEY, checkoutUrl: CHECKOUT, ...over },
+    responseBody: { transactionReference: 'MNFY|20261202|000001', paymentReference: REF, apiKey: env.MONNIFY_API_KEY, checkoutUrl: CHECKOUT, enabledPaymentMethod: ['ACCOUNT_TRANSFER', 'CARD'], ...over },
   });
 const query = (over: Record<string, unknown> = {}) =>
   json(200, {
@@ -103,7 +103,8 @@ test('init: logs in with Basic apiKey:secretKey, then sends the exact naira amou
   assert.equal(body.currencyCode, 'NGN');
   assert.equal(body.contractCode, env.MONNIFY_CONTRACT_CODE);
   assert.equal(body.redirectUrl, env.MONNIFY_REDIRECT_URL);
-  assert.deepEqual(body.paymentMethods, ['CARD']);
+  // TRANSFER-1: one checkout, card and transfer; never USSD or phone number.
+  assert.deepEqual(body.paymentMethods, ['CARD', 'ACCOUNT_TRANSFER']);
   assert.ok(!seen.some((s) => s.url.includes('/cards/charge')), 'the card-charge endpoint is never called');
 });
 
@@ -122,6 +123,12 @@ test('init: an echo that does not match what we sent opens no checkout (refused)
     { apiKey: 'MK_PROD_FAKE0KEY1' },
     { checkoutUrl: 'https://sandbox.sdk.monnify.com.evil.com/checkout/x' },
     { checkoutUrl: 'https://checkout.monnify.com/x' },
+    // TRANSFER-1: the method set must come back exactly (any order).
+    { enabledPaymentMethod: ['CARD'] },
+    { enabledPaymentMethod: ['ACCOUNT_TRANSFER'] },
+    { enabledPaymentMethod: ['CARD', 'ACCOUNT_TRANSFER', 'USSD'] },
+    { enabledPaymentMethod: ['CARD', 'CARD'] },
+    { enabledPaymentMethod: undefined },
   ]) {
     answers = [() => initOk(over)];
     if (seen.length === 0) answers.unshift(() => login());

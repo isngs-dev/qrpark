@@ -36,14 +36,15 @@ cash or card, exit requires PAID.
 |---|---|
 | `user_role` | `ADMIN`, `ENTRY_OPERATOR`, `EXIT_OPERATOR`, `PAYMENT_OPERATOR` |
 | `gate_direction` | The kind of location: `ENTRY`, `EXIT`, `BOOTH` |
-| `payment_method` | `CASH`, `CARD` |
-| `payment_provider` | `PAYSTACK`, `MONNIFY` (PAY-2). The card gateway a payment was started with; set once, for card payments only |
+| `payment_method` | `CASH`, `CARD`, `TRANSFER`, `ONLINE` (0008, TRANSFER-1). ONLINE: a Monnify payment not yet confirmed (the customer chooses card or transfer on Monnify's checkout); it becomes CARD or TRANSFER once, from Monnify's verify answer, when it is confirmed. A Paystack payment is always CARD |
+| `payment_provider` | `PAYSTACK`, `MONNIFY` (PAY-2). The gateway a payment was started with; set once, for every payment but cash |
+| `payment_attention_reason` | `PART_PAYMENT`, `OVER_PAYMENT`, `AMOUNT_MISMATCH`, `UNEXPECTED_METHOD`, `REVERSED`, `REJECTED` (0008, TRANSFER-1). Why Monnify reports money we did not accept |
 | `payment_status` | `PENDING`, `SUCCESS`, `FAILED`, `ABANDONED`, `DUPLICATE`. A cash payment is SUCCESS when recorded. DUPLICATE: the payment's gateway confirmed a card payment for a ticket already PAID; terminal, not revenue, refunded in that gateway's dashboard |
 | `ticket_payment_status` | `UNPAID`, `PAID` |
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
 | `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation) |
 | `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND` |
-| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED` |
+| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008) |
 
 ## Functions
 
@@ -73,6 +74,7 @@ One row per site. Edited in the Admin Portal; every change audited
 | site_id | uuid | no | PK, FK → site. One row per site |
 | display_name | text | no | `site_setting_display_name_check`: trimmed, 1–100 characters |
 | payment_window_minutes | integer | no | default 5. `site_setting_payment_window_minutes_check`: 1–30. How long a PENDING card payment blocks its operator before it is ABANDONED (after a Paystack check) |
+| transfer_window_minutes | integer | no | 0008, TRANSFER-1. default 15. `site_setting_transfer_window_minutes_check`: 5–40. The same for a Monnify payment (card or transfer): how long it blocks its operator before it is ABANDONED (after a Monnify check). Monnify keeps the transfer account 40 minutes; the late check runs until 45 minutes after creation |
 | receipt_org_name | text | yes | The ticket's brand line. `site_setting_receipt_org_name_check`: 1–120 characters when set (else the display name is printed) |
 | receipt_contact_line | text | yes | The line beneath it. `site_setting_receipt_contact_line_check`: 1–120 characters when set |
 | updated_at | timestamptz | no | |
@@ -202,20 +204,25 @@ One row per payment attempt at a booth; at most one SUCCESS per ticket.
 | site_id | uuid | no | FK → site |
 | ticket_id | uuid | no | The ticket paid for |
 | amount_kobo | integer | no | `payment_amount_kobo_check`: > 0. **Equals the ticket's fee snapshot**: (ticket_id, amount_kobo) → ticket (id, fee_kobo) (`payment_ticket_id_amount_kobo_fkey`) |
-| method | payment_method | no | CASH or CARD |
+| method | payment_method | no | CASH, CARD, TRANSFER, or ONLINE (a Monnify payment not yet confirmed). Changes only ONLINE → CARD or TRANSFER, once, in the update that confirms it (`payment_guard`) |
 | reference | text | no | UNIQUE (`payment_reference_key`). Ours, for cash too; for a card also the gateway's (Paystack's reference, Monnify's `paymentReference`; the webhook idempotency key). Never reused, whatever the provider. `payment_reference_check`: 1–100 characters |
 | idempotency_key | text | no | UNIQUE (`payment_idempotency_key_key`). From the booth app, one per attempt. `payment_idempotency_key_check`: 1–100 characters |
 | operator_id | uuid | no | FK → app_user (payment operator) |
 | gate_id | uuid | no | FK → gate (booth) |
 | device_ref | text | no | The booth app's installation id. `payment_device_ref_check`: 1–64 characters |
 | status | payment_status | no | default PENDING |
-| provider | payment_provider | yes | PAY-2. Card only: the gateway the payment was started with (PAYMENT_PROVIDER at that moment). `payment_provider_iff_card`: set if and only if CARD. Never changes (`payment_guard`). Every confirmation goes through it |
+| provider | payment_provider | yes | PAY-2. Card only: the gateway the payment was started with (PAYMENT_PROVIDER at that moment). `payment_provider_iff_not_cash` (0008; was `payment_provider_iff_card`): set if and only if the method is not CASH. Never changes (`payment_guard`). Every confirmation goes through it |
 | authorization_url, access_code | text | yes | Card only: the gateway's checkout (Paystack's, or Monnify's `checkoutUrl`); `access_code` is Paystack's only. Returned to the operator only while PENDING. Never logged |
 | gateway_reference | text | yes | PAY-2. Monnify only: its `transactionReference`. Reconciliation only; never a credential, never in a QR. May be set once, then never changes (`payment_guard`) |
 | gateway_event | jsonb | yes | PAY-2. Monnify only: its last verified answer, allow-listed fields only (`paymentStatus`, `amountPaid`, `totalPayable`, `paymentReference`, `transactionReference`, `paidOn`, `paymentMethod`, `currency`); never card details. Never logged |
 | paystack_event | jsonb | yes | Card only, Paystack only: the last verified Paystack payload, with `authorization.authorization_code` removed. Never logged |
 | paid_at | timestamptz | yes | Backend time when SUCCESS was recorded. `payment_paid_at_iff_success_check`: set if and only if SUCCESS |
 | paystack_paid_at | timestamptz | yes | Card only: Paystack's own paid time. Reconciliation only, never used for validity |
+| attention_reason | payment_attention_reason | yes | 0008, TRANSFER-1. Set when Monnify reports money we did not accept (from a verify answer, or a signed REJECTED_PAYMENT webhook). Monnify payments only, never on SUCCESS or DUPLICATE, so never revenue; a marked payment is never settled. Never removed |
+| attention_at | timestamptz | yes | 0008. Backend time the mark was written; set if and only if `attention_reason` |
+| attention_amount_paid_kobo | integer | yes | 0008. What Monnify said it received, in kobo (≥ 0), when it said. Never revenue |
+| attention_resolved_at, attention_resolved_by | timestamptz, uuid | yes | 0008. "Handled off-system": database time and the admin (FK → app_user), together, only on a marked payment. Once set, the mark is frozen |
+| attention_note | text | yes | 0008. The admin's note, ≤ 500 characters (backend); only once handled |
 | created_at, updated_at | timestamptz | no | |
 
 Rules:
@@ -224,10 +231,18 @@ Rules:
 - `payment_one_pending_per_operator` (from 0001): `UNIQUE (operator_id) WHERE status = 'PENDING'`.
 - `payment_cash_check`: a cash payment is SUCCESS and carries no gateway field:
   no Paystack field, and (0007) no `provider`, `gateway_reference` or `gateway_event`.
-- `payment_duplicate_check` (0007): DUPLICATE is a card status and keeps the
-  stored answer of the payment's OWN gateway: `paystack_event` for PAYSTACK,
-  `gateway_event` for MONNIFY.
-- `payment_provider_iff_card` (0007): `provider` is set if and only if the method is CARD.
+- `payment_duplicate_check` (0007, widened in 0008): DUPLICATE is a CARD or
+  TRANSFER status and keeps the stored answer of the payment's OWN gateway:
+  `paystack_event` for PAYSTACK, `gateway_event` for MONNIFY.
+- `payment_provider_iff_not_cash` (0008, replacing 0007's `payment_provider_iff_card`):
+  `provider` is set if and only if the method is not CASH.
+- `payment_method_provider_check` (0008): ONLINE and TRANSFER only on MONNIFY;
+  a PAYSTACK payment is CARD.
+- `payment_online_unconfirmed_check` (0008): ONLINE is never SUCCESS or DUPLICATE.
+  `payment_transfer_confirmed_check` (0008): TRANSFER only as SUCCESS or DUPLICATE.
+- `payment_attention_check` (0008): reason and time together; MONNIFY only;
+  never on SUCCESS or DUPLICATE; the amount only with a reason, ≥ 0; handled
+  time and admin together, only on a marked payment; a note only once handled.
 - `payment_provider_answer_check`, `payment_provider_gateway_check` (0007):
   each provider keeps only its own answer (a MONNIFY payment has no Paystack
   field; a PAYSTACK payment no `gateway_reference` or `gateway_event`).
@@ -237,12 +252,16 @@ Rules:
   NULL to a value once and never changes after (0007); a SUCCESS or DUPLICATE
   payment never changes status (the freeze). A late answer stays possible:
   PENDING, FAILED or ABANDONED may still become SUCCESS or DUPLICATE.
+  0008: `method` may change only ONLINE → CARD or TRANSFER, on a MONNIFY
+  payment, in the update that takes it to SUCCESS or DUPLICATE (so once). An
+  update that changes any attention column cannot also change `status`,
+  `paid_at` or `method`; a handled mark is frozen; a mark is never removed.
 - The three partial unique indexes take no notice of the provider: one PENDING
   per operator and per ticket, and one SUCCESS per ticket, hold across Paystack
   and Monnify payments together.
 
 Indexes: `(id, ticket_id)` UNIQUE (target of the ticket's key), `(ticket_id)`,
-`(site_id, status)`.
+`(site_id, status)`, `payment_attention_idx` `(site_id, attention_at) WHERE attention_reason IS NOT NULL` (0008).
 
 ## scan_event
 
@@ -304,3 +323,4 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0005_login_throttled` | H1 | `ADD VALUE 'LOGIN_THROTTLED'`; `audit_log.actor_id` nullable, with `audit_log_actor_required_check` keeping it required for every other action (compares the action's text, so the new value is not used in the transaction that adds it). Runs over existing rows unchanged (dev copy: row counts identical before and after) |
 | `0006_audit_log_no_truncate` | 6a | `audit_log_no_truncate`: BEFORE TRUNCATE, FOR EACH STATEMENT, the same function (`audit_log is append-only: TRUNCATE refused`). L2. Touches no row (dev copy: every table's count identical before and after) |
 | `0007_payment_provider` | PAY-2 | `payment_provider` enum; `payment.provider`, `gateway_reference`, `gateway_event`. Every existing CARD row backfilled to PAYSTACK BEFORE the new rules (cash stays NULL); then `payment_provider_iff_card`, `payment_provider_answer_check`, `payment_provider_gateway_check`, `payment_cash_check` and `payment_duplicate_check` replaced, and `payment_guard` replaced (provider never changes; gateway_reference set once). Proved on a database already holding Paystack card rows in every status, cash rows and DUPLICATE rows (PAY-2 evidence) |
+| `0008_monnify_transfer` | TRANSFER-1 | `payment_method` gains ONLINE and TRANSFER; `audit_action` gains PAYMENT_ATTENTION_HANDLED; new `payment_attention_reason`; `site_setting.transfer_window_minutes` (default 15, CHECK 5–40); payment attention columns, FK and `payment_attention_idx`; `payment_provider_iff_card` replaced by `payment_provider_iff_not_cash`; `payment_method_provider_check`, `payment_online_unconfirmed_check`, `payment_transfer_confirmed_check`, `payment_attention_check` added; `payment_duplicate_check` widened to TRANSFER; `payment_guard` replaced (the method rule and the attention rules). Adds only: existing rows (CASH, and CARD on Paystack or Monnify) meet every new rule unchanged |

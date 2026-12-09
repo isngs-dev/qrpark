@@ -33,9 +33,9 @@ data class BoothTicket(
 
 sealed interface BoothView {
     data class Paid(val ticket: BoothTicket) : BoothView {
+        /** TRANSFER-1: "Paid by card" / "Paid by transfer" / "Paid in cash", from the server's paymentMethod. */
         val line: String
-            get() = "Paid" + listOfNotNull(ticket.paymentMethod?.lowercase(Locale.ROOT), ticket.paidAt?.let(::lagosTime))
-                .joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
+            get() = paidBy(ticket.paymentMethod) + (ticket.paidAt?.let { " (${lagosTime(it)})" } ?: "")
     }
     data class TakePayment(val ticket: BoothTicket) : BoothView {
         val button: String get() = "Take payment ${naira(ticket.feeKobo)}"
@@ -48,6 +48,18 @@ sealed interface BoothView {
 
     /** Grey: nothing could be decided. Never Paid, never a payment button. */
     data class Problem(val message: String) : BoothView
+}
+
+/**
+ * TRANSFER-1: how the ticket was paid, in the server's own word (the paying
+ * payment's method). Only ever says HOW; "Paid" itself is decided elsewhere,
+ * on the backend's state. An unknown or missing word says just "Paid".
+ */
+fun paidBy(method: String?): String = when (method) {
+    "CASH" -> "Paid in cash"
+    "CARD" -> "Paid by card"
+    "TRANSFER" -> "Paid by transfer"
+    else -> "Paid"
 }
 
 /** A ticket from a lookup (or inside a reply), by the backend's state word. */
@@ -82,9 +94,16 @@ fun boothViewOfCheck(reply: CheckReply): BoothView = when (reply) {
 
 /** What came back from POST /payments/cash or /payments/card (the start). */
 sealed interface PayReply {
-    data class Ok(val status: String, val ticket: BoothTicket?, val paymentId: String? = null, val checkoutUrl: String? = null) : PayReply
+    data class Ok(
+        val status: String,
+        val ticket: BoothTicket?,
+        val paymentId: String? = null,
+        val checkoutUrl: String? = null,
+        /** TRANSFER-1: PAYSTACK or MONNIFY (display only: the transfer warning). */
+        val provider: String? = null,
+    ) : PayReply
 
-    /** 4xx (and 502): [pendingPaymentId] when a card payment for this ticket or operator is in progress. */
+    /** 4xx (and 502): [pendingPaymentId] when an online payment for this ticket or operator is in progress. */
     data class Refused(val code: Int, val message: String, val pendingPaymentId: String?) : PayReply
     data object SignInAgain : PayReply
     data object NoConnection : PayReply
@@ -108,7 +127,7 @@ fun cashView(reply: PayReply): BoothView = when (reply) {
 
 // ------------------------------------------------------------------ card
 
-/** GET /payments/:id every [POLL_EVERY_MS] while the card payment waits. */
+/** GET /payments/:id every [POLL_EVERY_MS] while the online payment waits. */
 const val POLL_EVERY_MS = 2_500L
 
 /** Cancel payment is offered after this long (the backend enforces 60 s too and says when). */
@@ -118,24 +137,31 @@ const val CANCEL_AFTER_MS = 60_000L
 const val NOT_CONFIRMED_AFTER_MS = 60_000L
 
 sealed interface PollReply {
-    data class Ok(val status: String, val ticket: BoothTicket?) : PollReply
+    data class Ok(val status: String, val ticket: BoothTicket?, val provider: String? = null) : PollReply
     data object NotFound : PollReply
     data object NoConnection : PollReply
     data object ServerError : PollReply
 }
 
-const val CARD_FAILED = "The card payment failed. Choose again: card or cash."
-const val CARD_ABANDONED = "The card payment was not completed. Choose again: card or cash."
-const val CARD_DUPLICATE = "This ticket was already paid; this card payment is a duplicate. It is refunded in the Paystack dashboard."
-const val CARD_CANCELLED = "Card payment cancelled. Choose again: card or cash."
-const val CARD_CANCELLED_FORCED = "Card payment cancelled (Paystack could not be reached). Choose again: card or cash."
+// TRANSFER-1: "Pay online" is the server's gateway (Paystack card, or Monnify card or transfer), so the texts name neither.
+const val CARD_FAILED = "The online payment failed. Choose again: online or cash."
+const val CARD_ABANDONED = "The online payment was not completed. Choose again: online or cash."
+const val CARD_DUPLICATE = "This ticket was already paid; this online payment is a duplicate. It is refunded in the gateway's dashboard."
+const val CARD_CANCELLED = "Online payment cancelled. Choose again: online or cash."
+const val CARD_CANCELLED_FORCED = "Online payment cancelled (the gateway could not be reached). Choose again: online or cash."
+
+/** TRANSFER-1: shown while a Monnify payment waits (the customer may be paying by transfer). Decided text. */
+const val TRANSFER_WAIT_WARNING = "If the customer has already sent the transfer, wait; do not take cash."
+
+/** The transfer warning is for a Monnify payment only (Paystack's checkout offers no transfer). */
+fun showsTransferWarning(provider: String?): Boolean = provider == "MONNIFY"
 const val POLL_NO_CONNECTION = "Cannot reach the server. Not confirmed yet; still checking."
 const val POLL_SERVER_ERROR = "The server had a problem. Not confirmed yet; still checking."
 const val POLL_NOT_FOUND = "This payment is not one of yours. Check the ticket again."
 
 sealed interface CardView {
     data class Waiting(val notConfirmedYet: Boolean, val cancelOffered: Boolean) : CardView {
-        val text: String get() = if (notConfirmedYet) "Not confirmed yet — still checking" else "Waiting for Paystack to confirm…"
+        val text: String get() = if (notConfirmedYet) "Not confirmed yet — still checking" else "Waiting for the payment to be confirmed…"
     }
     data class Paid(val ticket: BoothTicket) : CardView
     data class Ended(val message: String) : CardView
@@ -173,7 +199,7 @@ sealed interface CancelReply {
     /** 409 before the 60 s: the backend's allowedAt (UTC). */
     data class TooEarly(val allowedAt: String?) : CancelReply
 
-    /** 503: Paystack could not be reached; the operator may confirm a forced cancel. */
+    /** 503: the gateway could not be reached; the operator may confirm a forced cancel. */
     data object CannotConfirm : CancelReply
     data class Refused(val message: String) : CancelReply
     data object NoConnection : CancelReply
@@ -181,8 +207,8 @@ sealed interface CancelReply {
 }
 
 const val CANNOT_CONFIRM_WARNING =
-    "Paystack could not be reached, so it cannot be confirmed that the customer has not paid by card. " +
-        "Cancel anyway only if the customer did not pay by card."
+    "The payment gateway could not be reached, so it cannot be confirmed that the customer has not paid. " +
+        "Cancel anyway only if the customer did not pay online."
 const val CANCEL_NO_CONNECTION = "Cannot reach the server. The payment is not cancelled; still checking."
 const val CANCEL_SERVER_ERROR = "The server had a problem. The payment is not cancelled; still checking."
 
@@ -204,7 +230,7 @@ fun cancelView(reply: CancelReply): CancelView = when (reply) {
         "CANCELLED" -> CancelView.Ended(if (reply.forced) CARD_CANCELLED_FORCED else CARD_CANCELLED)
         "ALREADY_PAID" ->
             if (reply.ticket != null && reply.ticket.state == "PAID") CancelView.Paid(reply.ticket)
-            else CancelView.StillWaiting("Paystack reports this payment paid. Checking the ticket…")
+            else CancelView.StillWaiting("The gateway reports this payment paid. Checking the ticket…")
         "FAILED" -> CancelView.Ended(CARD_FAILED)
         "ALREADY_ENDED" -> CancelView.Ended(if (reply.paymentStatus == "FAILED") CARD_FAILED else CARD_ABANDONED)
         else -> CancelView.StillWaiting(CANCEL_SERVER_ERROR)

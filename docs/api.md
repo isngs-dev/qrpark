@@ -82,6 +82,8 @@ is added without being listed there.
 | `GET /admin/reports/incomplete` | | yes | | | |
 | `GET /admin/reports/finance` | | yes | | | |
 | `GET /admin/audit` | | yes | | | |
+| `GET /admin/payments/attention` | | yes | | | |
+| `POST /admin/payments/:id/attention-handled` | | yes | | | |
 
 The old `POST /payments` (a payment that created the ticket) is gone since
 Sprint R.
@@ -243,6 +245,9 @@ PAY-2 adds two read-only fields, from the environment: `paymentProvider`
 `monnifyMode` (`"sandbox"` when a sandbox Monnify key is set, else
 `"not configured"`). Neither is accepted on PUT.
 
+TRANSFER-1 adds `transferWindowMinutes` (default 15): the payment window for
+a Monnify payment (card or transfer); `paymentWindowMinutes` stays Paystack's.
+
 ### `GET /admin/settings` → 200
 
 ### `PATCH /admin/settings` → 200
@@ -255,7 +260,8 @@ Any of:
 
 - `displayName`: trimmed, 1–100 characters.
 - There is no validity setting: a ticket is valid on its day of issue. `validityHours` is refused (400).
-- `paymentWindowMinutes`: integer 1–30. How long a PENDING payment blocks its operator.
+- `paymentWindowMinutes`: integer 1–30. How long a PENDING Paystack payment blocks its operator.
+- `transferWindowMinutes` (TRANSFER-1): integer 5–40. The same for a PENDING Monnify payment (card or transfer).
 - `paystackMode` is not accepted (400).
 - `receiptOrgName` (the ticket's brand line), `receiptContactLine` (the line beneath): up to 120 characters; `null` or `""` clears.
 - Audited: `SETTINGS_CHANGED` with `{ field: { from, to } }` for each field that changed.
@@ -397,6 +403,11 @@ Used by check, lookup, recent and payment responses.
   "paidAt": null, "paymentMethod": null }
 ```
 
+`paymentMethod` is the paying payment's method: `CASH`, `CARD`, `TRANSFER`
+(TRANSFER-1), or null while unpaid. A payment's own `method` may also be
+`ONLINE`: a Monnify payment the customer has not yet paid (card or transfer
+not yet known).
+
 `state` is one word for the screen: `UNPAID`, `PAID`, `VALIDATED` or `EXPIRED`
 (not validated and past `validUntil`; paid or not).
 
@@ -505,6 +516,14 @@ Audited: `PAYMENT_CASH_CONFIRMED` `{ ticketNumber, amountKobo, reference }`.
 ```
 
 ### `POST /payments/card` → 201 (new) or 200 (repeat of the same key)
+
+The app's "Pay online" (TRANSFER-1; the route keeps its name, so apps already
+installed keep working). Under `PAYMENT_PROVIDER=paystack` it is a Paystack
+card checkout and the payment's `method` is `CARD`; under `monnify` it is ONE
+Monnify checkout offering card and bank transfer, the customer chooses, and
+the payment's `method` is `ONLINE` until Monnify confirms it (then `CARD` or
+`TRANSFER`). The view also carries `attentionReason` (null, or the reason the
+payment is on the attention list; it is then never paid).
 
 Starts a Paystack checkout for the ticket's fee (the Sprint 2 flow, now against
 a ticket): the per-operator Redis lock (fails closed: 503 when Redis is down),
@@ -641,7 +660,9 @@ gateway that cannot be reached.
 
 **Monnify** (sandbox only): the server signs in (`POST /api/v1/auth/login`),
 starts the checkout (`init-transaction`, the amount in naira written exactly
-from integer kobo, `paymentMethods: ["CARD"]`), and confirms with the query API
+from integer kobo, `paymentMethods: ["CARD", "ACCOUNT_TRANSFER"]`, TRANSFER-1;
+never USSD or phone number; Monnify's echoed `enabledPaymentMethod` must be the
+same set, in any order, or no checkout opens), and confirms with the query API
 (`GET /api/v2/merchant/transactions/query?paymentReference=`). A payment
 becomes SUCCESS only when that query says `paymentStatus` PAID, our reference,
 `amountPaid` exactly our amount, in NGN. PARTIALLY_PAID, OVERPAID, PENDING,
@@ -649,6 +670,18 @@ FAILED, REVERSED, EXPIRED and anything unknown are never paid. A Monnify
 checkout lives 40 minutes, so an ended Monnify payment is late-checked until
 45 minutes after it started, whatever the payment window. The direct
 card-charge endpoint is never used.
+
+**TRANSFER-1.** A Monnify payment is ONLINE until confirmed. Its method is
+set from Monnify's `paymentMethod` in the verify answer, in the update that
+makes it SUCCESS or DUPLICATE: `CARD` → CARD, `ACCOUNT_TRANSFER` → TRANSFER;
+never from a webhook body (a Monnify settle from any source but verify is
+refused). Money Monnify reports that we do not accept goes on the attention
+list (`GET /admin/payments/attention`) and is never paid: PARTIALLY_PAID →
+PART_PAYMENT, OVERPAID → OVER_PAYMENT, REVERSED, PAID failing the rule →
+by amount (PART, OVER, or AMOUNT_MISMATCH), PAID by any other or unreadable
+method → UNEXPECTED_METHOD. A payment on the list is never settled, even if
+Monnify later answers a clean PAID. The Monnify window is
+`transferWindowMinutes`.
 
 ### `GET /monnify/return` (public) → 200, `text/html`
 
@@ -669,7 +702,47 @@ the exact request bytes with the Monnify secret key, hex (**401**, nothing
 changes, if bad or missing). A valid `SUCCESSFUL_TRANSACTION` for one of our
 Monnify payments (PENDING, ABANDONED or FAILED) asks for a verify, at most
 once per minute per reference; **the body itself never settles anything**.
+A valid `REJECTED_PAYMENT` (TRANSFER-1) for one of our payments only puts it
+on the attention list (reason REJECTED, with `paymentSourceInformation.amountPaid`
+as the amount received): it never changes a status or an amount and asks for
+no verify; on a payment already SUCCESS or DUPLICATE nothing is written and an
+ERROR `MONNIFY_REJECTED` is logged.
 Response: `{ "received": true }`.
+
+---
+
+## Admin: transfers needing attention (TRANSFER-1, ADMIN only)
+
+Monnify payments with money Monnify reports that we did not accept. Never
+revenue, never PAID; nothing here settles or refunds (that is done in the
+Monnify dashboard).
+
+### `GET /admin/payments/attention?state=open|handled|all` → 200
+
+`state` defaults to `open` (not yet handled). Newest first, at most 500 rows.
+
+```json
+[ { "id": "uuid", "reference": "QRP_...", "ticketNumber": "...", "method": "ONLINE", "provider": "MONNIFY",
+    "status": "PENDING", "feeKobo": 50000, "createdAt": "...",
+    "reason": "UNEXPECTED_METHOD",
+    "text": "Monnify reports money received by a method we did not offer; confirm with Monnify, then settle or refund by hand.",
+    "reportedAt": "...", "amountReceivedKobo": 50000,
+    "booth": { "code": "BOOTH_1", "name": "Booth 1" }, "operator": "...",
+    "countedAsRevenue": false,
+    "handled": null } ]
+```
+
+`handled` is `{ "at": "...", "by": "...", "note": "..." | null }` once marked.
+No token, checkout link or Monnify answer is ever in a row.
+
+### `POST /admin/payments/:id/attention-handled` → 200
+
+Body `{ "note": "..." }` (optional, at most 500 characters). Records that the
+money was settled or refunded off-system: writes only the handled time
+(database clock), the admin and the note; never the status, amount or method
+(the database refuses that). Audited: `PAYMENT_ATTENTION_HANDLED`
+`{ reference, reason, note }`. **404** for an unknown or malformed id or a
+payment not on the list; **409** once handled. Response `{ "id": "uuid", "handledAt": "..." }`.
 
 ---
 
@@ -819,7 +892,7 @@ The transactions, incomplete, finance and audit routes also answer a CSV:
 { "day": "2026-11-09",
   "tickets": { "issued": 120, "paid": 100, "unpaid": 20, "validated": 90, "inProgress": 25, "neverValidated": 5 },
   "revenue": { "cash": { "count": 60, "kobo": 3000000 }, "card": { "count": 40, "kobo": 2000000 },
-               "total": { "count": 100, "kobo": 5000000 } },
+               "transfer": { "count": 0, "kobo": 0 }, "total": { "count": 100, "kobo": 5000000 } },
   "notRevenue": { "duplicate": { "count": 1, "kobo": 50000 }, "cancelled": { "count": 2, "kobo": 100000 } } }
 ```
 
@@ -837,7 +910,7 @@ Query: `from`, `to`, `page`, `pageSize`, and the optional filters
 | `state` | `UNPAID`, `PAID` (paid, not validated, still valid), `VALIDATED`, `EXPIRED` (not validated, past `valid_until`) |
 | `category` | category code on the ticket |
 | `entryGate` / `booth` | location code (the entry gate that issued it / the booth that took the payment) |
-| `method` | `CASH` or `CARD` (of the paying payment) |
+| `method` | `CASH`, `CARD` or `TRANSFER` (of the paying payment) |
 | `operator` | user id: issued it, took the payment or validated it |
 
 Newest first. A row (the ticket and what happened to it):
@@ -874,7 +947,8 @@ Entry gate, Issued by, State, Method, Paid (Lagos), Booth, Paid by, Validated
 Every payment attempt is listed (`countedAsRevenue` is true for SUCCESS only).
 `cancelledAt` and `forced` come from the `PAYMENT_CANCELLED` audit (null if
 not cancelled). `provider` (PAY-2) is `PAYSTACK` or `MONNIFY` for a card
-payment, null for cash.
+payment, null for cash. `method` (TRANSFER-1) may be `TRANSFER`, or `ONLINE`
+for a Monnify payment never confirmed.
 
 ### `GET /admin/reports/incomplete` → 200 (or CSV)
 
@@ -897,7 +971,9 @@ Amount (NGN), Amount (kobo), Entry gate, Issued by, Paid, Booth, Paid by`
 ### `GET /admin/reports/finance` → 200 (or CSV)
 
 SUCCESS payments by the Lagos day they were recorded PAID. Each money value
-is `{ count, kobo }`; each split is `{ cash, card, total }`.
+is `{ count, kobo }`; each split is `{ cash, card, transfer, total }`
+(`transfer`: TRANSFER-1; shown as `...` below). Payments on the attention list
+are never SUCCESS, so never in any figure here.
 
 ```json
 { "from": "...", "to": "...",
@@ -956,7 +1032,9 @@ physical cash. `duplicates`: DUPLICATE card payments whose Paystack paid time
 at the booth in the range and still ABANDONED (one that Paystack later settled
 is revenue, not listed here). Neither is a refund or a correction: they are
 shown, with their reference, so they can be handled off-system in the Paystack
-dashboard.
+dashboard. TRANSFER-1: each duplicate and cancelled row also names its
+`method` (`CARD`, `TRANSFER`, or `ONLINE` for a cancelled Monnify payment);
+the CSV's Method column is that method.
 
 CSV: one row per payment. Columns `Time (Lagos), Ticket, Method, Status,
 Counted as revenue, Amount (NGN), Amount (kobo), Booth, Operator, Reference, Note`

@@ -52,12 +52,18 @@ enum GateDirection {
 enum PaymentMethod {
   CASH
   CARD
+  // TRANSFER-1: a Monnify payment the customer has not paid yet (card or
+  // transfer, chosen on Monnify's checkout). Becomes CARD or TRANSFER from
+  // Monnify's verify answer when confirmed; never SUCCESS itself.
+  ONLINE
+  // A bank transfer Monnify confirmed (only ever SUCCESS or DUPLICATE).
+  TRANSFER
 
   @@map("payment_method")
 }
 
-// PAY-2: the card gateway a payment was started with. Set once, for CARD
-// payments only; the payment is always confirmed through it.
+// PAY-2: the gateway a payment was started with. Set once, for every payment
+// but cash; the payment is always confirmed through it.
 enum PaymentProvider {
   PAYSTACK
   MONNIFY
@@ -75,6 +81,18 @@ enum PaymentStatus {
   DUPLICATE
 
   @@map("payment_status")
+}
+
+// TRANSFER-1: why a Monnify payment needs a person (never PAID, never revenue).
+enum PaymentAttentionReason {
+  PART_PAYMENT
+  OVER_PAYMENT
+  AMOUNT_MISMATCH
+  UNEXPECTED_METHOD
+  REVERSED
+  REJECTED
+
+  @@map("payment_attention_reason")
 }
 
 enum TicketPaymentStatus {
@@ -126,6 +144,7 @@ enum AuditAction {
   USER_DELETED
   PAYMENT_CASH_CONFIRMED
   PAYMENT_CANCELLED // a PENDING card payment cancelled at the booth (POST /payments/:id/cancel)
+  PAYMENT_ATTENTION_HANDLED // an admin marked a payment needing attention "handled off-system"
   LOGIN_THROTTLED // a sign-in block started (Hardening H1); the only action without an actor
 
   @@map("audit_action")
@@ -162,6 +181,10 @@ model SiteSetting {
   // How long a PENDING card payment blocks its operator before it is
   // ABANDONED (unless Paystack confirms it first). 1-30 minutes.
   paymentWindowMinutes Int @default(5) @map("payment_window_minutes")
+
+  // TRANSFER-1: the same for a PENDING Monnify payment (card or transfer).
+  // 5-40 minutes; Monnify's account lives 40.
+  transferWindowMinutes Int @default(15) @map("transfer_window_minutes")
 
   // Printed on the ticket: the brand line, and the line beneath it.
   receiptOrgName     String? @map("receipt_org_name")
@@ -231,11 +254,12 @@ model AppUser {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  payments   Payment[]
-  issued     Ticket[]    @relation("TicketOperator")
-  validated  Ticket[]    @relation("TicketValidatedBy")
-  scanEvents ScanEvent[]
-  auditLogs  AuditLog[]
+  payments         Payment[]
+  attentionHandled Payment[]   @relation("PaymentAttentionResolvedBy")
+  issued           Ticket[]    @relation("TicketOperator")
+  validated        Ticket[]    @relation("TicketValidatedBy")
+  scanEvents       ScanEvent[]
+  auditLogs        AuditLog[]
 
   @@index([siteId, username])
   @@map("app_user")
@@ -372,11 +396,21 @@ model Payment {
 
   // PAY-2. Card only: the gateway this payment was started with, set once and
   // never changed (payment_guard); NULL for cash.
-  provider PaymentProvider?
+  provider         PaymentProvider?
   // Monnify only: its transactionReference (set once) and its last verified
   // answer, allow-listed fields only (no card details).
-  gatewayReference String? @map("gateway_reference")
-  gatewayEvent     Json?   @map("gateway_event")
+  gatewayReference String?          @map("gateway_reference")
+  gatewayEvent     Json?            @map("gateway_event")
+
+  // TRANSFER-1: money Monnify reports that is not ours to accept. Never
+  // changes status, amount or method (payment_guard); frozen once handled.
+  attentionReason         PaymentAttentionReason? @map("attention_reason")
+  attentionAt             DateTime?               @map("attention_at") @db.Timestamptz(6)
+  attentionAmountPaidKobo Int?                    @map("attention_amount_paid_kobo")
+  attentionResolvedAt     DateTime?               @map("attention_resolved_at") @db.Timestamptz(6)
+  attentionResolvedById   String?                 @map("attention_resolved_by") @db.Uuid
+  attentionResolvedBy     AppUser?                @relation("PaymentAttentionResolvedBy", fields: [attentionResolvedById], references: [id], onDelete: Restrict)
+  attentionNote           String?                 @map("attention_note")
 
   // Backend time when SUCCESS was recorded. Set if and only if SUCCESS.
   paidAt DateTime? @map("paid_at") @db.Timestamptz(6)

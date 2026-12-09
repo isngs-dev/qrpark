@@ -17,6 +17,9 @@ export const MAX_KOBO = 2_147_483_647;
 
 export const MIN_PAYMENT_WINDOW_MINUTES = 1;
 export const MAX_PAYMENT_WINDOW_MINUTES = 30;
+/** TRANSFER-1: the window for a PENDING Monnify payment (card or transfer). Monnify's account lives 40 minutes. */
+export const MIN_TRANSFER_WINDOW_MINUTES = 5;
+export const MAX_TRANSFER_WINDOW_MINUTES = 40;
 
 
 /** Long enough for any site's name; short enough to stay a header line or two. */
@@ -52,6 +55,18 @@ export function assertPaymentWindow(value: number): void {
   if (value < MIN_PAYMENT_WINDOW_MINUTES || value > MAX_PAYMENT_WINDOW_MINUTES) {
     throw new BadRequestException(
       `paymentWindowMinutes must be between ${MIN_PAYMENT_WINDOW_MINUTES} and ${MAX_PAYMENT_WINDOW_MINUTES}`,
+    );
+  }
+}
+
+/** TRANSFER-1: how long a PENDING Monnify payment blocks its operator: whole minutes, 5-40. */
+export function assertTransferWindow(value: number): void {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new BadRequestException('transferWindowMinutes must be a whole number of minutes');
+  }
+  if (value < MIN_TRANSFER_WINDOW_MINUTES || value > MAX_TRANSFER_WINDOW_MINUTES) {
+    throw new BadRequestException(
+      `transferWindowMinutes must be between ${MIN_TRANSFER_WINDOW_MINUTES} and ${MAX_TRANSFER_WINDOW_MINUTES}`,
     );
   }
 }

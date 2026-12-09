@@ -24,6 +24,8 @@ export interface Category {
 export interface Settings {
   displayName: string;
   paymentWindowMinutes: number;
+  /** TRANSFER-1: how long a Monnify payment (card or transfer) blocks the booth operator, 5 to 40. */
+  transferWindowMinutes: number;
   receiptOrgName: string | null;
   receiptContactLine: string | null;
   updatedAt: string;

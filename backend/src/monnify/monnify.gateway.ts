@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import type { CardGateway, GatewayInitResult, GatewayVerifyResult } from '../gateways/payment-gateway';
 import { koboToNairaLiteral } from './money';
-import { MONNIFY_MIN_KOBO, MONNIFY_SANDBOX_BASE, assertSandboxBase, initEchoMatches, isSandboxApiKey, monnifyAlarm, monnifyKind } from './verdicts';
+import { MONNIFY_CHECKOUT_METHODS, MONNIFY_MIN_KOBO, MONNIFY_SANDBOX_BASE, assertSandboxBase, initEchoMatches, isSandboxApiKey, monnifyAlarm, monnifyKind } from './verdicts';
 
 /**
  * PAY-2: the three calls this app makes to Monnify, sandbox only. Written
@@ -109,6 +109,12 @@ export class MonnifyGateway implements CardGateway {
     return 'no-token';
   }
 
+  /**
+   * TRANSFER-1 (decision of 2026-12-09): ONE checkout offering card and bank
+   * transfer together (MONNIFY_CHECKOUT_METHODS); the customer chooses. USSD
+   * and phone number are never requested. Monnify must echo exactly that set
+   * (any order), or the checkout is refused and nothing is opened.
+   */
   async initialize(request: { reference: string; amountKobo: number; email: string }): Promise<GatewayInitResult> {
     const refused = (message: string): GatewayInitResult => {
       this.logger.error(`Monnify refused to initialize ${request.reference}: ${message}`);
@@ -129,7 +135,7 @@ export class MonnifyGateway implements CardGateway {
       currencyCode: 'NGN',
       contractCode: this.contractCode ?? '',
       redirectUrl: this.redirectUrl ?? '',
-      paymentMethods: ['CARD'],
+      paymentMethods: [...MONNIFY_CHECKOUT_METHODS],
     });
     const requestText = `{"amount":${koboToNairaLiteral(request.amountKobo)},${rest.slice(1)}`;
 
@@ -150,7 +156,7 @@ export class MonnifyGateway implements CardGateway {
     if (parsed.requestSuccessful !== true) return refused(`HTTP ${response.status}`);
     // The docs: confirm the returned values match what was sent (the response
     // echoes no amount; that is proven at verify). A mismatch opens nothing.
-    if (!initEchoMatches(request.reference, parsed.responseBody)) return refused('the answer did not match the request');
+    if (!initEchoMatches(request.reference, parsed.responseBody, MONNIFY_CHECKOUT_METHODS)) return refused('the answer did not match the request');
     const answer = parsed.responseBody as Record<string, unknown>;
     return {
       outcome: 'accepted',

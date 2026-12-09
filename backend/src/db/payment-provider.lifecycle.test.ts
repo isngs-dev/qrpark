@@ -94,17 +94,17 @@ test('A3: cash carries no provider, no gateway reference and no gateway answer (
       const ticket = await rawInsertTicket(tx, fx);
       await rawInsertPayment(tx, fx, ticket.id, { method: 'CASH', ...o });
     });
-    assert.ok(error && /payment_cash_check|payment_provider_iff_card/.test(error), `cash with ${JSON.stringify(o)} was not refused: ${error}`);
+    assert.ok(error && /payment_cash_check|payment_provider_iff_not_cash/.test(error), `cash with ${JSON.stringify(o)} was not refused: ${error}`);
   }
 });
 
-test('a card payment must have a provider (payment_provider_iff_card)', async () => {
+test('a card payment must have a provider (payment_provider_iff_not_cash, was payment_provider_iff_card)', async () => {
   const error = await attemptInRollback(prisma, async (tx) => {
     const fx = await buildFixture(tx);
     const ticket = await rawInsertTicket(tx, fx);
     await rawInsertPayment(tx, fx, ticket.id, { provider: null });
   });
-  assertRefusedBy(error, 'payment_provider_iff_card');
+  assertRefusedBy(error, 'payment_provider_iff_not_cash');
 });
 
 test('one PENDING payment per operator holds across a Paystack and a Monnify payment', async () => {

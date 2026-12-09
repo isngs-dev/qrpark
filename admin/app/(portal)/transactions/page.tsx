@@ -50,7 +50,7 @@ export default async function TransactionsPage({ searchParams }: { searchParams:
         {select('category', 'Vehicle type', categories.ok ? categories.data.map((c) => ({ value: c.code, label: c.name })) : [])}
         {select('entryGate', 'Entry gate', gatesOf('ENTRY'))}
         {select('booth', 'Booth', gatesOf('BOOTH'))}
-        {select('method', 'Paid by', [{ value: 'CASH', label: 'Cash' }, { value: 'CARD', label: 'Card' }])}
+        {select('method', 'Paid by', [{ value: 'CASH', label: 'Cash' }, { value: 'CARD', label: 'Card' }, { value: 'TRANSFER', label: 'Transfer' }])}
         {select('operator', 'Operator', users.ok ? users.data.map((u) => ({ value: u.id, label: u.name })) : [])}
         <ShowButton />
         <Link href="/transactions" className="pb-1.5 text-sm text-accent underline">Clear</Link>

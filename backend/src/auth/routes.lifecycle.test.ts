@@ -54,6 +54,9 @@ const ROUTES: Record<string, Access> = {
   'GET /admin/reports/incomplete': ADMIN,
   'GET /admin/reports/finance': ADMIN,
   'GET /admin/audit': ADMIN,
+  // TRANSFER-1: payments needing attention, and the "handled off-system" mark.
+  'GET /admin/payments/attention': ADMIN,
+  'POST /admin/payments/:id/attention-handled': ADMIN,
 
   'GET /categories': ENTRY,
   'POST /tickets': ENTRY,

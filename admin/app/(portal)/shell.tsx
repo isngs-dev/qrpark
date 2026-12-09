@@ -195,7 +195,8 @@ export function Shell({
                           : 'font-medium text-ink-soft hover:bg-line-soft hover:text-ink',
                       ].join(' ')}
                     >
-                      <Icon name={item.icon} />
+                      {/* flex-none: a long label (TRANSFER-1's "Transfers needing attention") must not squeeze the icon away. */}
+                      <Icon name={item.icon} className="h-[18px] w-[18px] flex-none" />
                       <span>{item.label}</span>
                     </Link>
                   );

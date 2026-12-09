@@ -13,17 +13,19 @@ import { heightOf, niceScale, scaleLabel, thinTicks } from './charts.scale';
  * Every amount a reader is told is a backend figure as it came (naira() of a
  * field). The only numbers worked out here are display ones: bar heights and
  * axis marks (charts.scale.ts) and shares (lib/shares.ts). Colour is never the
- * only cue: cash is solid, card is hatched, every chart has its figures in
+ * only cue: cash is solid, card is hatched, transfer is dotted (TRANSFER-1),
+ * every chart has its figures in
  * words (hover, focus or tap a column; and the tables on the page).
  */
 
-/** One calm pair. Cash solid blue, card hatched teal: told apart without colour. */
+/** Cash solid blue, card hatched teal, transfer dotted (TRANSFER-1): told apart without colour. */
 export const SERIES = {
   cash: { label: 'Cash', fill: 'var(--series-parking)' },
   card: { label: 'Card', fill: 'url(#card-hatch)' },
+  transfer: { label: 'Transfer', fill: 'url(#transfer-dots)' },
 } as const;
 
-/** The hatch for card, defined once on the page. */
+/** The hatch for card and the dots for transfer, defined once on the page. */
 export function ChartDefs() {
   return (
     <svg width="0" height="0" className="absolute" aria-hidden="true" focusable="false">
@@ -31,6 +33,10 @@ export function ChartDefs() {
         <pattern id="card-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
           <rect width="6" height="6" fill="var(--series-3)" />
           <line x1="0" y1="0" x2="0" y2="6" stroke="var(--surface)" strokeWidth="2" />
+        </pattern>
+        <pattern id="transfer-dots" width="5" height="5" patternUnits="userSpaceOnUse">
+          <rect width="5" height="5" fill="var(--series-4)" />
+          <circle cx="2.5" cy="2.5" r="1.1" fill="var(--surface)" />
         </pattern>
       </defs>
     </svg>
@@ -50,6 +56,7 @@ function Legend() {
     <p className="flex flex-wrap gap-4 text-xs text-ink-soft">
       <span className="inline-flex items-center gap-1.5"><Swatch series="cash" /> Cash (solid)</span>
       <span className="inline-flex items-center gap-1.5"><Swatch series="card" /> Card (hatched)</span>
+      <span className="inline-flex items-center gap-1.5"><Swatch series="transfer" /> Transfer (dotted)</span>
     </p>
   );
 }
@@ -125,14 +132,14 @@ export function KpiRow({ total, previous, kpis }: { total: Split; previous: { fr
   );
 }
 
-// ---------------------------------------------------------------- cash and card
+// ---------------------------------------------------------------- cash, card and transfer
 
-/** P1: Cash and Card side by side, each with its amount, count and share; one bar shows the split. */
+/** P1: Cash, Card and Transfer side by side, each with its amount, count and share; one bar shows the split. */
 export function CashCardTiles({ total }: { total: Split }) {
-  const parts = [total.cash.kobo, total.card.kobo];
-  const [cashShare, cardShare] = shareLabels(parts);
-  const [cashTenths] = shares(parts);
-  const tile = (key: 'cash' | 'card', m: Money, share: string) => (
+  const parts = [total.cash.kobo, total.card.kobo, total.transfer.kobo];
+  const [cashShare, cardShare, transferShare] = shareLabels(parts);
+  const [cashTenths, cardTenths] = shares(parts);
+  const tile = (key: 'cash' | 'card' | 'transfer', m: Money, share: string) => (
     <div className="min-w-0">
       <p className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.06em] text-ink-soft uppercase">
         <Swatch series={key} /> {SERIES[key].label}
@@ -144,14 +151,17 @@ export function CashCardTiles({ total }: { total: Split }) {
     </div>
   );
   return (
-    <Panel title="Cash and card" aside="Share of revenue">
+    <Panel title="Cash, card and transfer" aside="Share of revenue">
       {/* Side by side when there is room; stacked in the narrow side column at large widths. */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-1">
         {tile('cash', total.cash, cashShare)}
         {tile('card', total.card, cardShare)}
+        {tile('transfer', total.transfer, transferShare)}
       </div>
-      <svg width="100%" height="12" className="mt-4 block" role="img" aria-label={`Cash ${cashShare}, card ${cardShare}`} focusable="false">
-        <rect width="100%" height="12" rx="3" fill={cashTenths === null ? 'var(--grid)' : SERIES.card.fill} />
+      <svg width="100%" height="12" className="mt-4 block" role="img" aria-label={`Cash ${cashShare}, card ${cardShare}, transfer ${transferShare}`} focusable="false">
+        {/* Transfer underneath, card over it, cash over both: each drawn to its running share. */}
+        <rect width="100%" height="12" rx="3" fill={cashTenths === null ? 'var(--grid)' : SERIES.transfer.fill} />
+        {cashTenths !== null && cashTenths + (cardTenths ?? 0) > 0 ? <rect width={`${(cashTenths + (cardTenths ?? 0)) / 10}%`} height="12" rx="3" fill={SERIES.card.fill} /> : null}
         {cashTenths ? <rect width={`${cashTenths / 10}%`} height="12" rx="3" fill={SERIES.cash.fill} /> : null}
       </svg>
     </Panel>
@@ -177,7 +187,7 @@ function useWidth(initial: number) {
 }
 
 /**
- * Stacked cash and card columns on a nice scale, with gridlines, scale marks
+ * Stacked cash, card and transfer columns on a nice scale, with gridlines, scale marks
  * and thinned x ticks. A quiet column is a short tick on the baseline. Hover,
  * focus (Tab) or tap a column for its figures, said in words below the chart.
  */
@@ -217,7 +227,10 @@ export function ColumnChart({ columns, label, empty, height = 220 }: { columns: 
             const cx = left + slot * i + slot / 2;
             const totalH = heightOf(c.total.kobo, scale.top, ph);
             const cashH = heightOf(c.cash.kobo, scale.top, ph);
-            const cardH = Math.max(0, totalH - cashH);
+            // Heights only (display): each part drawn to its own figure, transfer takes what is left of the total.
+            const cardH = Math.min(heightOf(c.card.kobo, scale.top, ph), Math.max(0, totalH - cashH));
+            const cashCardH = cashH + cardH;
+            const transferH = Math.max(0, totalH - cashCardH);
             const base = top + ph;
             const on = active === i;
             return (
@@ -227,7 +240,8 @@ export function ColumnChart({ columns, label, empty, height = 220 }: { columns: 
                   <rect x={cx - bw / 2} y={base - 2} width={bw} height={2} fill="var(--muted)" />
                 ) : (
                   <>
-                    {cardH > 0 ? <rect x={cx - bw / 2} y={base - totalH} width={bw} height={cardH} fill={SERIES.card.fill} /> : null}
+                    {transferH > 0 ? <rect x={cx - bw / 2} y={base - totalH} width={bw} height={transferH} fill={SERIES.transfer.fill} /> : null}
+                    {cardH > 0 ? <rect x={cx - bw / 2} y={base - cashCardH} width={bw} height={cardH} fill={SERIES.card.fill} /> : null}
                     {cashH > 0 ? <rect x={cx - bw / 2} y={base - cashH} width={bw} height={cashH} fill={SERIES.cash.fill} /> : null}
                   </>
                 )}
@@ -262,7 +276,8 @@ export function ColumnChart({ columns, label, empty, height = 220 }: { columns: 
           <>
             <span className="font-semibold text-ink">{a.title}</span>: <span className="num font-mono text-ink">{naira(a.total.kobo)}</span> ·{' '}
             Cash <span className="num font-mono">{naira(a.cash.kobo)}</span> ({a.cash.count}) · Card{' '}
-            <span className="num font-mono">{naira(a.card.kobo)}</span> ({a.card.count}) · {a.total.count} payments
+            <span className="num font-mono">{naira(a.card.kobo)}</span> ({a.card.count}) · Transfer{' '}
+            <span className="num font-mono">{naira(a.transfer.kobo)}</span> ({a.transfer.count}) · {a.total.count} payments
           </>
         ) : quiet ? null : (
           'Point at, tap or Tab to a column for its figures.'

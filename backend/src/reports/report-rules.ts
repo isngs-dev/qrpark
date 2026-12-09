@@ -158,17 +158,17 @@ export function bucketsOf(r: { from: string; to: string }, kind: BucketKind): Ar
 }
 
 type MoneyRow = { count: number; kobo: number };
-type SplitRow = { cash: MoneyRow; card: MoneyRow; total: MoneyRow };
+type SplitRow = { cash: MoneyRow; card: MoneyRow; transfer: MoneyRow; total: MoneyRow };
 
 /** Days (each with its split) summed into [buckets], in whole kobo. Days outside every bucket are not counted. */
 export function sumIntoBuckets(days: Array<{ day: string } & SplitRow>, buckets: Array<{ start: string; end: string }>) {
   const add = (a: MoneyRow, b: MoneyRow) => ({ count: a.count + b.count, kobo: a.kobo + b.kobo });
   return buckets.map((b) => {
     const zero = { count: 0, kobo: 0 };
-    let split: SplitRow = { cash: zero, card: zero, total: zero };
+    let split: SplitRow = { cash: zero, card: zero, transfer: zero, total: zero };
     for (const d of days) {
       if (d.day < b.start || d.day > b.end) continue;
-      split = { cash: add(split.cash, d.cash), card: add(split.card, d.card), total: add(split.total, d.total) };
+      split = { cash: add(split.cash, d.cash), card: add(split.card, d.card), transfer: add(split.transfer, d.transfer), total: add(split.total, d.total) };
     }
     return { start: b.start, end: b.end, ...split };
   });

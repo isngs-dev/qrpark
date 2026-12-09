@@ -6,6 +6,8 @@ import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { ReconciliationService } from '../jobs/reconciliation.service';
 import { isValidMonnifySignature } from './monnify.signature';
+import { SettlementService } from '../payments/settlement.service';
+import { nairaToKobo } from './money';
 import { PublicThrottle } from './public-throttle';
 
 /**
@@ -38,6 +40,7 @@ export class MonnifyController {
     private readonly site: SiteService,
     private readonly jobs: ReconciliationService,
     private readonly throttle: PublicThrottle,
+    private readonly settlement: SettlementService,
   ) {}
 
   /**
@@ -97,6 +100,13 @@ export class MonnifyController {
       if (payment && (await this.throttle.firstVerify(payment.reference))) {
         await this.jobs.verifySoon(payment.reference);
       }
+    }
+    // TRANSFER-1: a signed REJECTED_PAYMENT for one of our Monnify payments
+    // may ONLY create an attention row (SettlementService.noteRejected): it
+    // never changes a payment's status or amount and never asks for a settle.
+    if (event?.eventType === 'REJECTED_PAYMENT' && typeof reference === 'string' && OUR_REFERENCE.test(reference)) {
+      const source = event.eventData?.paymentSourceInformation as Record<string, unknown> | undefined;
+      await this.settlement.noteRejected(reference, nairaToKobo(source?.amountPaid));
     }
     // 200 once the signature checks out, so Monnify stops retrying.
     return { received: true };

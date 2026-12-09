@@ -153,7 +153,7 @@
                         android:layout_marginStart="4dp"
                         android:layout_weight="1"
                         android:minHeight="72dp"
-                        android:text="@string/card" />
+                        android:text="@string/pay_online" />
                 </LinearLayout>
 
                 <com.google.android.material.button.MaterialButton
@@ -164,7 +164,7 @@
                     android:minHeight="72dp"
                     android:visibility="gone" />
 
-                <!-- A card payment waiting for Paystack. -->
+                <!-- An online payment waiting for the gateway (TRANSFER-1). -->
                 <LinearLayout
                     android:id="@+id/cardPanel"
                     android:layout_width="match_parent"
@@ -179,6 +179,16 @@
                         android:layout_height="wrap_content"
                         android:textAppearance="@style/TextAppearance.QrPark.Title"
                         android:textColor="@color/pending" />
+
+                    <!-- TRANSFER-1: Monnify payments only (BoothActivity.showTransferWarning). -->
+                    <TextView
+                        android:id="@+id/transferWarning"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="@style/TextAppearance.QrPark.Body"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/openCheckoutButton"

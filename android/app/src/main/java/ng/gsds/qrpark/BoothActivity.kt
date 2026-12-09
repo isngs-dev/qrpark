@@ -288,6 +288,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
                         binding.message.text = SERVER_ERROR_MESSAGE.substringBefore(" No ticket")
                     } else {
                         follow(id, reply.checkoutUrl, resumed = false)
+                        showTransferWarning(reply.provider)
                     }
                 }
                 is PayReply.Refused ->
@@ -314,13 +315,14 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         binding.cancelPaymentButton.visibility = View.GONE
         binding.openCheckoutButton.visibility = if (checkoutUrl != null) View.VISIBLE else View.GONE
         binding.waitingText.text = CardView.Waiting(false, false).text
+        binding.transferWarning.visibility = View.GONE
         binding.message.text = if (resumed) getString(R.string.resuming_card) else ""
         if (!resumed) openCheckout()
         startPolling()
     }
 
     /**
-     * Paystack's checkout, inside the app (CheckoutSheet). Only an address that
+     * The gateway's checkout (Paystack, or Monnify's card-or-transfer page), inside the app (CheckoutSheet). Only an address that
      * passes checkoutToOpen() is opened; the sheet checks it again. The booth
      * keeps polling behind the sheet; the sheet decides nothing.
      */
@@ -356,6 +358,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
                 endCard(getString(R.string.card_elsewhere), offerAgain = false)
                 return@payment
             }
+            if (reply is PollReply.Ok) showTransferWarning(reply.provider)
             when (view) {
                 is CardView.Waiting -> {
                     binding.waitingText.text = view.text
@@ -376,6 +379,12 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
             }
             if (keepsPolling(view) && polling) handler.postDelayed(poll, POLL_EVERY_MS)
         }
+    }
+
+    /** TRANSFER-1: the decided warning, while a Monnify payment (card or transfer) waits. */
+    private fun showTransferWarning(provider: String?) {
+        binding.transferWarning.text = TRANSFER_WAIT_WARNING
+        binding.transferWarning.visibility = if (showsTransferWarning(provider)) View.VISIBLE else View.GONE
     }
 
     private fun endCard(message: String, offerAgain: Boolean) {

@@ -145,7 +145,7 @@ export class ReportsService {
     if (f.entryGate !== undefined) add((i) => `eg.code = $${i}`, f.entryGate);
     if (f.booth !== undefined) add((i) => `bg.code = $${i}`, f.booth);
     if (f.method !== undefined) {
-      if (f.method !== 'CASH' && f.method !== 'CARD') throw new BadRequestException('method: CASH or CARD.');
+      if (f.method !== 'CASH' && f.method !== 'CARD' && f.method !== 'TRANSFER') throw new BadRequestException('method: CASH, CARD or TRANSFER.');
       add((i) => `p.method = $${i}::payment_method`, f.method);
     }
     if (f.operator !== undefined) {
@@ -383,7 +383,15 @@ export class ReportsService {
     };
     const cash = of('CASH');
     const card = of('CARD');
-    return { cash, card, total: { count: cash.count + card.count, kobo: cash.kobo + card.kobo } };
+    // TRANSFER-1: a bank transfer Monnify confirmed. Only SUCCESS rows reach
+    // here; a payment on the attention list is never SUCCESS (payment_attention_check).
+    const transfer = of('TRANSFER');
+    return {
+      cash,
+      card,
+      transfer,
+      total: { count: cash.count + card.count + transfer.count, kobo: cash.kobo + card.kobo + transfer.kobo },
+    };
   }
 
   /** [analytics]: the Finance page's trend, hours, vehicle types, previous period and KPIs (UI-1); the Dashboard needs none. */
@@ -431,7 +439,7 @@ export class ReportsService {
    * UI-1: what the Finance charts draw, all summed here in whole kobo on Lagos
    * days and hours. The trend's bucket is chosen from the range (bucketKind).
    */
-  private async analytics(siteId: string, r: Range, total: { cash: Money; card: Money; total: Money }, byDay: Array<{ day: string; cash: Money; card: Money; total: Money }>) {
+  private async analytics(siteId: string, r: Range, total: { cash: Money; card: Money; transfer: Money; total: Money }, byDay: Array<{ day: string; cash: Money; card: Money; transfer: Money; total: Money }>) {
     const success = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND ${inRange('p.paid_at', 2, 3)}`;
     const kind = bucketKind(r);
     const trend = { bucket: kind, buckets: sumIntoBuckets(byDay, bucketsOf(r, kind)) };
@@ -483,7 +491,7 @@ export class ReportsService {
   /** DUPLICATE (to refund) and cancelled card payments in [r]: listed, never counted as revenue. */
   private async notRevenue(siteId: string, r: Range) {
     const duplicates = await this.prisma.$queryRawUnsafe<Array<any>>(
-      `SELECT p.reference, t.ticket_number, p.amount_kobo, p.paystack_paid_at, p.updated_at, p.provider::text AS provider,
+      `SELECT p.reference, t.ticket_number, p.amount_kobo, p.paystack_paid_at, p.updated_at, p.provider::text AS provider, p.method::text AS method,
               g.id::text AS g_id, g.code AS g_code, g.name AS g_name, u.id::text AS u_id, u.name AS u_name, u.deleted_at AS u_del
          FROM payment p JOIN ticket t ON t.id = p.ticket_id JOIN gate g ON g.id = p.gate_id JOIN app_user u ON u.id = p.operator_id
         WHERE p.site_id = $1::uuid AND p.status = 'DUPLICATE' AND ${inRange('COALESCE(p.paystack_paid_at, p.updated_at)', 2, 3)}
@@ -491,7 +499,7 @@ export class ReportsService {
       siteId, r.from, r.to,
     );
     const cancelled = await this.prisma.$queryRawUnsafe<Array<any>>(
-      `SELECT p.reference, t.ticket_number, p.amount_kobo, a.occurred_at, (a.detail->>'forced')::boolean AS forced, p.provider::text AS provider,
+      `SELECT p.reference, t.ticket_number, p.amount_kobo, a.occurred_at, (a.detail->>'forced')::boolean AS forced, p.provider::text AS provider, p.method::text AS method,
               g.id::text AS g_id, g.code AS g_code, g.name AS g_name, u.id::text AS u_id, u.name AS u_name, u.deleted_at AS u_del
          FROM audit_log a JOIN payment p ON p.id::text = a.target_id AND a.target_type = 'payment'
          JOIN ticket t ON t.id = p.ticket_id JOIN gate g ON g.id = p.gate_id JOIN app_user u ON u.id = p.operator_id
@@ -506,6 +514,7 @@ export class ReportsService {
         amountKobo: n(d.amount_kobo),
         paystackPaidAt: (d.paystack_paid_at as Date | null) ?? null,
         provider: d.provider as string,
+        method: d.method as string,
         booth: gate(d.g_id, d.g_code, d.g_name),
         operator: person(d.u_id, d.u_name, d.u_del),
         note: `Not revenue: refund it in the ${gatewayName(d.provider)} dashboard.`,
@@ -517,6 +526,7 @@ export class ReportsService {
         cancelledAt: c.occurred_at as Date,
         forced: Boolean(c.forced),
         provider: c.provider as string,
+        method: c.method as string,
         booth: gate(c.g_id, c.g_code, c.g_name),
         operator: person(c.u_id, c.u_name, c.u_del),
       })),
@@ -547,8 +557,8 @@ export class ReportsService {
     async function* rows() {
       yield* paid;
       yield [
-        ...duplicates.map((d) => line(d.paystackPaidAt, d.ticketNumber, 'CARD', 'DUPLICATE', false, d.amountKobo, d.booth?.name, d.operator?.label, d.reference, d.note)),
-        ...cancelled.map((c) => line(c.cancelledAt, c.ticketNumber, 'CARD', 'CANCELLED', false, c.amountKobo, c.booth?.name, c.operator?.label, c.reference, c.forced ? `Cancelled (forced: ${gatewayName(c.provider)} could not be reached)` : 'Cancelled at the booth')),
+        ...duplicates.map((d) => line(d.paystackPaidAt, d.ticketNumber, d.method, 'DUPLICATE', false, d.amountKobo, d.booth?.name, d.operator?.label, d.reference, d.note)),
+        ...cancelled.map((c) => line(c.cancelledAt, c.ticketNumber, c.method, 'CANCELLED', false, c.amountKobo, c.booth?.name, c.operator?.label, c.reference, c.forced ? `Cancelled (forced: ${gatewayName(c.provider)} could not be reached)` : 'Cancelled at the booth')),
       ];
     }
     return {

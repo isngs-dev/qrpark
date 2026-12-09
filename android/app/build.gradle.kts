@@ -49,6 +49,9 @@ android {
         // installs over the one before it.
         versionCode = release.versionCode
         versionName = release.versionName
+        // TRANSFER-1: the compatibility test runs the app's own JSON parser on
+        // a device (org.json and Handler are stubs in JVM unit tests).
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Infrastructure only. Categories, prices and every operational
         // setting come from the backend, never from the build.
@@ -142,6 +145,13 @@ dependencies {
     // JVM unit tests for the pure rule files (no Android imports), so they
     // run in seconds with no emulator and no backend.
     testImplementation("junit:junit:4.13.2")
+
+    // TRANSFER-1: the on-device compatibility test (src/androidTest) only.
+    // Needed because the parser is in BackendClient, which creates an Android
+    // Handler and uses org.json: both are stubs in JVM unit tests. These go
+    // into the separate test APK, never into an app APK.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 // Some tests read source files (the logging scan, the network config and the

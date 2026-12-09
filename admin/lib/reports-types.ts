@@ -30,6 +30,8 @@ export interface Money {
 export interface Split {
   cash: Money;
   card: Money;
+  /** TRANSFER-1: bank transfers through Monnify's checkout. */
+  transfer: Money;
   total: Money;
 }
 
@@ -46,7 +48,7 @@ export interface TxRow {
   state: TicketState;
   entryGate: Place | null;
   issuedBy: Person | null;
-  paymentMethod: 'CASH' | 'CARD' | null;
+  paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | null;
   paidAt: string | null;
   booth: Place | null;
   paidBy: Person | null;
@@ -63,6 +65,7 @@ export interface Paged<T> extends Range {
 }
 
 export type Provider = 'PAYSTACK' | 'MONNIFY';
+export type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER' | 'ONLINE';
 
 /** PAY-2: a card gateway by name. */
 export function gatewayName(provider: Provider | null | undefined): string {
@@ -72,8 +75,9 @@ export function gatewayName(provider: Provider | null | undefined): string {
 export interface TxPayment {
   id: string;
   reference: string;
-  method: 'CASH' | 'CARD';
-  /** PAY-2: the card's gateway; null for cash. */
+  /** TRANSFER-1: ONLINE is a Monnify payment not yet confirmed. */
+  method: PaymentMethod;
+  /** PAY-2: the gateway; null for cash. */
   provider: Provider | null;
   status: string;
   amountKobo: number;
@@ -114,8 +118,8 @@ export interface FinanceReport extends Range {
   byDay: Array<{ day: string } & Split>;
   byBooth: Array<{ booth: Place } & Split>;
   byOperator: Array<{ operator: Person } & Split>;
-  duplicates: Array<{ reference: string; ticketNumber: string; amountKobo: number; paystackPaidAt: string | null; provider: Provider; booth: Place | null; operator: Person | null; note: string }>;
-  cancelled: Array<{ reference: string; ticketNumber: string; amountKobo: number; cancelledAt: string; forced: boolean; provider: Provider; booth: Place | null; operator: Person | null }>;
+  duplicates: Array<{ reference: string; ticketNumber: string; amountKobo: number; paystackPaidAt: string | null; provider: Provider; method: PaymentMethod; booth: Place | null; operator: Person | null; note: string }>;
+  cancelled: Array<{ reference: string; ticketNumber: string; amountKobo: number; cancelledAt: string; forced: boolean; provider: Provider; method: PaymentMethod; booth: Place | null; operator: Person | null }>;
   // UI-1 analytics: every figure summed by the backend (docs/api.md, finance).
   trend: { bucket: 'day' | 'week' | 'month'; buckets: Array<{ start: string; end: string } & Split> };
   byHour: Array<{ hour: number } & Split>;
@@ -255,7 +259,7 @@ export const INCOMPLETE_LABELS = {
   NEVER_VALIDATED: 'Never validated (earlier day)',
 } as const;
 
-export const METHOD_LABELS: Record<string, string> = { CASH: 'Cash', CARD: 'Card' };
+export const METHOD_LABELS: Record<string, string> = { CASH: 'Cash', CARD: 'Card', TRANSFER: 'Transfer', ONLINE: 'Online, not yet confirmed' };
 
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
   CATEGORY_CREATED: 'Vehicle type added',
@@ -270,6 +274,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   USER_PASSWORD_RESET: 'Password reset',
   TICKET_REPRINTED: 'Ticket reprinted',
   PAYMENT_CASH_CONFIRMED: 'Cash confirmed',
-  PAYMENT_CANCELLED: 'Card payment cancelled',
+  PAYMENT_CANCELLED: 'Online payment cancelled',
+  PAYMENT_ATTENTION_HANDLED: 'Payment needing attention handled off-system',
   LOGIN_THROTTLED: 'Sign-in throttled (too many failed attempts)',
 };

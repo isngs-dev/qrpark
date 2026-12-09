@@ -173,6 +173,14 @@ it.
   - A Monnify payment is late-checked until at least 45 minutes after it was
     created (its checkout lasts 40).
   - A terminal's own result is never proof of payment.
+  - Bank transfer (job TRANSFER-1): ONE Monnify checkout offers card and
+    bank transfer together (never USSD or phone number); the customer
+    chooses. The method (CARD or TRANSFER) is recorded from Monnify's own
+    paymentMethod in the verify answer when the payment is confirmed, never
+    from a webhook body. PAID only on the Monnify rule above (PAID, our
+    reference, exact amount, NGN) and a method we offered: a wrong or part
+    transfer, or any other or unreadable method, is never PAID and goes to
+    the attention list. Offered while PAYMENT_PROVIDER is monnify.
 - **No double payment, in the database:** at most one SUCCESS payment per
   ticket; at most one PENDING payment per ticket; at most one PENDING payment
   per operator; the idempotency key unique on payments and on tickets. A Redis
@@ -198,7 +206,8 @@ it.
   matching kind. Expected size: 1–2 entry gates, 1–2 exit gates, 2–3 booths.
   One market per deployment.
 - Entry operators: create tickets, reprint, look up by number, check.
-  Payment operators: check, look up by number, take cash or card payment.
+  Payment operators: check, look up by number, take cash, card or transfer
+  payment.
   Exit operators: validate, check.
 - Admin Portal: ADMIN only. The admin can deactivate or **delete** an account
   (a soft delete: hidden, cannot sign in, sessions end at once, username
@@ -335,7 +344,8 @@ dependency will not do.
 ticket.payment_status:     UNPAID · PAID
 ticket.validation_status:  NOT_VALIDATED · VALIDATED
                            (EXPIRED is derived: not validated and now() >= valid_until)
-payment.method:            CASH · CARD
+payment.method:            CASH · CARD · TRANSFER
+                           (ONLINE: a Monnify payment not yet confirmed)
 payment.status:            PENDING · SUCCESS · FAILED · ABANDONED
                            (a cash payment is SUCCESS when it is recorded)
 ```

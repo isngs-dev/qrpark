@@ -66,20 +66,21 @@
     <string name="scan_ticket">Scan the ticket</string>
     <string name="scan_with_camera">Scan with camera</string>
     <string name="cash">Cash</string>
-    <string name="card">Card</string>
-    <string name="open_checkout">Open the card checkout again</string>
+    <!-- TRANSFER-1: one button; the server's gateway decides card, or card and transfer. -->
+    <string name="pay_online">Pay online</string>
+    <string name="open_checkout">Open the payment page again</string>
     <string name="cancel_payment">Cancel payment</string>
     <string name="cancel_anyway">Cancel anyway</string>
     <string name="keep_waiting">Keep waiting</string>
-    <string name="try_card_again">Try card again</string>
+    <string name="try_card_again">Try paying online again</string>
     <string name="take_cash">Take cash</string>
     <string name="next_ticket">Next ticket</string>
-    <string name="starting_card">Starting the card payment…</string>
+    <string name="starting_card">Starting the online payment…</string>
     <string name="confirming_cash">Confirming the cash…</string>
-    <string name="cancelling">Asking Paystack, then cancelling…</string>
-    <string name="checkout_not_opened">The card checkout could not be opened on this device.</string>
-    <string name="card_elsewhere">A card payment for this ticket is in progress at another booth. Wait for it to end.</string>
-    <string name="resuming_card">A card payment for this ticket is already in progress: following it.</string>
+    <string name="cancelling">Asking the gateway, then cancelling…</string>
+    <string name="checkout_not_opened">The payment page could not be opened on this device.</string>
+    <string name="card_elsewhere">An online payment for this ticket is in progress at another booth. Wait for it to end.</string>
+    <string name="resuming_card">An online payment for this ticket is already in progress: following it.</string>
     <string name="ticket_not_found">Ticket not found</string>
     <string name="not_ours">Not one of our tickets</string>
     <string name="already_used">Already used</string>
@@ -87,7 +88,7 @@
     <string name="cannot_confirm_title">Cannot be confirmed</string>
 
     <!-- The checkout sheet (copied from eparking 359c0c1 pos strings, reworded for the booth) -->
-    <string name="checkout_sheet_title">Paystack checkout</string>
+    <string name="checkout_sheet_title">Payment page</string>
     <string name="checkout_sheet_close">Close</string>
     <string name="checkout_page_loading">Loading the checkout page…</string>
     <string name="checkout_page_failed">The checkout page did not load.</string>

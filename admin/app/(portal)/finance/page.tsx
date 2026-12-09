@@ -1,6 +1,6 @@
 import { lagosTime, naira } from '@/lib/config-types';
 import { getFinance, todayFor } from '@/lib/reports';
-import { csvHref, dayLabel, gatewayName, rangeLabel, type Split } from '@/lib/reports-types';
+import { csvHref, dayLabel, gatewayName, METHOD_LABELS, rangeLabel, type Split } from '@/lib/reports-types';
 import { barWidths, shareLabels } from '@/lib/shares';
 import { RangeChips, RangeFields, Refused, ReportFrame, ShowButton } from '../report-frame';
 import { Bar, CashCardTiles, CategoryBars, ChartDefs, ColumnChart, KpiRow, Panel, type Column } from '../charts';
@@ -9,11 +9,11 @@ import { Block, Empty, TableWrap, Td, Th, Tr } from '../ui';
 export const metadata = { title: 'Finance · QR Parking Admin' };
 
 /**
- * Revenue (Sprint 5c): SUCCESS payments only, cash and card apart and in
- * total, by day, booth and operator, exactly as the backend sums them. The
+ * Revenue (Sprint 5c): SUCCESS payments only, cash, card and transfer
+ * (TRANSFER-1) apart and in total, by day, booth and operator, exactly as the backend sums them. The
  * cash per booth and per operator is what the physical cash is checked
- * against. DUPLICATE and cancelled card payments are listed apart, never
- * counted. Nothing here computes an amount.
+ * against. DUPLICATE and cancelled online payments are listed apart, never
+ * counted; so are payments on the attention list (their own page). Nothing here computes an amount.
  *
  * UI-1: the analytics. Key figures against the period just before, the trend
  * in the backend's buckets, the hour of day and the vehicle types, all summed
@@ -31,12 +31,14 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
       <Td variant="amount">{naira(s.cash.kobo)}</Td>
       <Td variant="amount">{s.card.count}</Td>
       <Td variant="amount">{naira(s.card.kobo)}</Td>
+      <Td variant="amount">{s.transfer.count}</Td>
+      <Td variant="amount">{naira(s.transfer.kobo)}</Td>
       <Td variant="amount">{naira(s.total.kobo)}</Td>
     </>
   );
   const head = (first: string, share?: boolean) => (
     <thead>
-      <tr><Th>{first}</Th><Th align="right">Cash payments</Th><Th align="right">Cash</Th><Th align="right">Card payments</Th><Th align="right">Card</Th><Th align="right">Total</Th>{share ? <Th>Share of revenue</Th> : null}</tr>
+      <tr><Th>{first}</Th><Th align="right">Cash payments</Th><Th align="right">Cash</Th><Th align="right">Card payments</Th><Th align="right">Card</Th><Th align="right">Transfer payments</Th><Th align="right">Transfer</Th><Th align="right">Total</Th>{share ? <Th>Share of revenue</Th> : null}</tr>
     </thead>
   );
   // UI-1 (P3): each row's share of the revenue, and a bar against the largest row. Display only.
@@ -63,11 +65,11 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
     key: b.start,
     tick: r.trend.bucket === 'month' ? dayLabel(b.start).split(' ')[1] : short(b.start),
     title: r.trend.bucket === 'day' ? dayLabel(b.start) : rangeLabel({ from: b.start, to: b.end }),
-    cash: b.cash, card: b.card, total: b.total,
+    cash: b.cash, card: b.card, transfer: b.transfer, total: b.total,
   }));
   const hh = (h: number) => String(h).padStart(2, '0');
   const hours: Column[] = r.byHour.map((h) => ({
-    key: String(h.hour), tick: hh(h.hour), title: `${hh(h.hour)}:00–${hh(h.hour)}:59`, cash: h.cash, card: h.card, total: h.total,
+    key: String(h.hour), tick: hh(h.hour), title: `${hh(h.hour)}:00–${hh(h.hour)}:59`, cash: h.cash, card: h.card, transfer: h.transfer, total: h.total,
   }));
   const oneDay = r.from === r.to;
 
@@ -96,11 +98,11 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
       <div className="mb-4 grid gap-4 lg:grid-cols-3">
         {oneDay ? (
           <Panel title="Revenue by hour (Lagos)" aside={`${dayLabel(r.from)}, payments by the hour they were recorded`} className="lg:col-span-2">
-            <ColumnChart columns={hours} label={`Revenue by hour on ${dayLabel(r.from)}, cash and card stacked`} empty="No payments on this day" />
+            <ColumnChart columns={hours} label={`Revenue by hour on ${dayLabel(r.from)}, cash, card and transfer stacked`} empty="No payments on this day" />
           </Panel>
         ) : (
-          <Panel title={`Revenue by ${per} (Lagos)`} aside={`${trend.length} ${per}s, cash and card stacked`} className="lg:col-span-2">
-            <ColumnChart columns={trend} label={`Revenue by ${per}, ${rangeLabel(r)}, cash and card stacked`} empty="No payments in this range" />
+          <Panel title={`Revenue by ${per} (Lagos)`} aside={`${trend.length} ${per}s, cash, card and transfer stacked`} className="lg:col-span-2">
+            <ColumnChart columns={trend} label={`Revenue by ${per}, ${rangeLabel(r)}, cash, card and transfer stacked`} empty="No payments in this range" />
           </Panel>
         )}
         <CashCardTiles total={r.total} />
@@ -109,7 +111,7 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
       <div className="mb-6 grid gap-4 lg:grid-cols-2">
         {oneDay ? null : (
           <Panel title="Busiest hours (Lagos)" aside="Revenue by the hour each payment was recorded, all days together">
-            <ColumnChart columns={hours} label={`Revenue by hour of day, ${rangeLabel(r)}, cash and card stacked`} empty="No payments in this range" height={200} />
+            <ColumnChart columns={hours} label={`Revenue by hour of day, ${rangeLabel(r)}, cash, card and transfer stacked`} empty="No payments in this range" height={200} />
           </Panel>
         )}
         <Panel title="Vehicle types" aside="Revenue, largest first" className={oneDay ? 'lg:col-span-2' : ''}>
@@ -142,20 +144,20 @@ export default async function FinancePage({ searchParams }: { searchParams: Prom
         </div>
       </details>
 
-      <Block title="Duplicate card payments: not revenue" aside="The card gateway took the money for a ticket already paid: refund it in that gateway's dashboard (Paystack or Monnify)">
+      <Block title="Duplicate online payments: not revenue" aside="The gateway took the money (card or transfer) for a ticket already paid: refund it in that gateway's dashboard (Paystack or Monnify)">
         {r.duplicates.length === 0 ? <Empty>None in the range.</Empty> : (
           <TableWrap>
-            <thead><tr><Th>Gateway paid</Th><Th>Gateway</Th><Th>Ticket</Th><Th align="right">Amount</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th></tr></thead>
+            <thead><tr><Th>Gateway paid</Th><Th>Gateway</Th><Th>Method</Th><Th>Ticket</Th><Th align="right">Amount</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th></tr></thead>
             <tbody>
               {r.duplicates.map((d) => (
-                <Tr key={d.reference}><Td>{lagosTime(d.paystackPaidAt)}</Td><Td>{gatewayName(d.provider)}</Td><Td variant="mono">{d.ticketNumber}</Td><Td variant="amount">{naira(d.amountKobo)}</Td><Td>{d.booth?.name}</Td><Td>{d.operator?.label}</Td><Td variant="mono">{d.reference}</Td></Tr>
+                <Tr key={d.reference}><Td>{lagosTime(d.paystackPaidAt)}</Td><Td>{gatewayName(d.provider)}</Td><Td>{METHOD_LABELS[d.method] ?? d.method}</Td><Td variant="mono">{d.ticketNumber}</Td><Td variant="amount">{naira(d.amountKobo)}</Td><Td>{d.booth?.name}</Td><Td>{d.operator?.label}</Td><Td variant="mono">{d.reference}</Td></Tr>
               ))}
             </tbody>
           </TableWrap>
         )}
       </Block>
 
-      <Block title="Card payments cancelled at the booth: not revenue" aside="The customer gave up on the card; the ticket was paid another way or not at all">
+      <Block title="Online payments cancelled at the booth: not revenue" aside="The customer gave up on paying online; the ticket was paid another way or not at all">
         {r.cancelled.length === 0 ? <Empty>None in the range.</Empty> : (
           <TableWrap>
             <thead><tr><Th>Cancelled</Th><Th>Ticket</Th><Th align="right">Amount</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th><Th>How</Th></tr></thead>

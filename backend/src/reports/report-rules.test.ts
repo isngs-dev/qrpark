@@ -152,16 +152,17 @@ test('UI-1: buckets cover the range exactly, in order; weeks start on Monday and
   }
 });
 
-test('UI-1: the backend sums days into buckets in whole kobo; the buckets add up to the days', () => {
+test('UI-1 (TRANSFER-1: cash, card and transfer): the backend sums days into buckets in whole kobo; the buckets add up to the days', () => {
   const zero = { count: 0, kobo: 0 };
-  const day = (d: string, cash: number, card: number) => ({
-    day: d, cash: { count: cash ? 1 : 0, kobo: cash }, card: { count: card ? 1 : 0, kobo: card },
-    total: { count: (cash ? 1 : 0) + (card ? 1 : 0), kobo: cash + card },
+  const m = (kobo: number) => ({ count: kobo ? 1 : 0, kobo });
+  const day = (d: string, cash: number, card: number, transfer = 0) => ({
+    day: d, cash: m(cash), card: m(card), transfer: m(transfer),
+    total: { count: (cash ? 1 : 0) + (card ? 1 : 0) + (transfer ? 1 : 0), kobo: cash + card + transfer },
   });
-  const days = [day('2026-11-08', 50_000, 0), day('2026-11-09', 0, 70_000), day('2026-11-10', 20_000, 20_000)];
+  const days = [day('2026-11-08', 50_000, 0), day('2026-11-09', 0, 70_000, 30_000), day('2026-11-10', 20_000, 20_000)];
   assert.deepEqual(sumIntoBuckets(days, [{ start: '2026-11-08', end: '2026-11-08' }, { start: '2026-11-09', end: '2026-11-15' }]), [
-    { start: '2026-11-08', end: '2026-11-08', cash: { count: 1, kobo: 50_000 }, card: zero, total: { count: 1, kobo: 50_000 } },
-    { start: '2026-11-09', end: '2026-11-15', cash: { count: 1, kobo: 20_000 }, card: { count: 2, kobo: 90_000 }, total: { count: 3, kobo: 110_000 } },
+    { start: '2026-11-08', end: '2026-11-08', cash: { count: 1, kobo: 50_000 }, card: zero, transfer: zero, total: { count: 1, kobo: 50_000 } },
+    { start: '2026-11-09', end: '2026-11-15', cash: { count: 1, kobo: 20_000 }, card: { count: 2, kobo: 90_000 }, transfer: { count: 1, kobo: 30_000 }, total: { count: 4, kobo: 140_000 } },
   ]);
 });
 

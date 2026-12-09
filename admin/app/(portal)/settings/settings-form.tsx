@@ -32,9 +32,17 @@ export function SettingsForm({ settings }: { settings: Settings }) {
         </div>
       </Card>
 
-      <Card title="Card payments" description="How long a card payment that has not finished blocks the booth operator from starting another.">
+      <Card title="Online payments" description="How long an online payment that has not finished blocks the booth operator from starting another.">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Payment window (minutes)" name="paymentWindowMinutes" type="number" defaultValue={settings.paymentWindowMinutes} hint="1 to 30." required />
+          <Field label="Payment window, Paystack card (minutes)" name="paymentWindowMinutes" type="number" defaultValue={settings.paymentWindowMinutes} hint="1 to 30." required />
+          <Field
+            label="Payment window, Monnify card or transfer (minutes)"
+            name="transferWindowMinutes"
+            type="number"
+            defaultValue={settings.transferWindowMinutes}
+            hint="5 to 40. A transfer takes longer than a card; Monnify keeps the account open for 40 minutes, and a payment is still checked until 45."
+            required
+          />
           <Field
             label="Paystack mode"
             name="paystackModeDisplay"

@@ -59,7 +59,8 @@ export interface BoothInput {
 }
 
 type Db = PrismaService | Prisma.TransactionClient;
-type Method = 'CASH' | 'CARD';
+/** What a repeated key is compared on: cash, or an online start (whatever its gateway later confirms it as). */
+type Method = Payment['method'];
 
 interface LockedTicket {
   payment_status: 'UNPAID' | 'PAID';
@@ -166,6 +167,11 @@ export class PaymentsService {
    * Starts a checkout for the ticket's fee with the gateway the server is set
    * to (PAYMENT_PROVIDER), and records that gateway on the payment: it is
    * confirmed through it for good. Returns the payment view and whether it is new.
+   *
+   * TRANSFER-1 ("Pay online"): under monnify ONE checkout offers card and
+   * bank transfer; the payment starts as method ONLINE and becomes CARD or
+   * TRANSFER only when Monnify's verify answer confirms it. Under paystack it
+   * is Paystack's card checkout, method CARD, as before.
    */
   async startCard(actor: Actor, input: BoothInput, deviceRef: string) {
     const siteId = await this.site.getId();
@@ -206,7 +212,7 @@ export class PaymentsService {
                   siteId,
                   ticketId,
                   amountKobo: ticket.fee_kobo,
-                  method: 'CARD',
+                  method: gateway.provider === 'MONNIFY' ? 'ONLINE' : 'CARD',
                   provider: gateway.provider,
                   status: 'PENDING',
                   reference: newPaymentReference(),
@@ -254,7 +260,7 @@ export class PaymentsService {
         if (result.outcome === 'unknown') {
           // Paystack MAY have it. It stays PENDING (blocking a second charge)
           // and is checked within seconds.
-          await this.scheduleChecks(siteId, payment.reference, 'unknown');
+          await this.scheduleChecks(siteId, payment.reference, 'unknown', gateway.provider);
           throw new ServiceUnavailableException({
             statusCode: 503,
             message: `${name} did not answer. Do not take payment again; this one is being checked.`,
@@ -267,7 +273,7 @@ export class PaymentsService {
           where: { id: payment.id },
           data: { authorizationUrl: result.checkoutUrl, accessCode: result.accessCode, gatewayReference: result.gatewayReference },
         });
-        await this.scheduleChecks(siteId, saved.reference, 'accepted');
+        await this.scheduleChecks(siteId, saved.reference, 'accepted', gateway.provider);
         this.logger.log(`${name} checkout ${saved.reference} started at ${gate.code} by ${actor.id}`);
         return { created: true, payment: await this.view(this.prisma, saved) };
       },
@@ -304,7 +310,7 @@ export class PaymentsService {
     const siteId = await this.site.getId();
     await locationFor(this.prisma, actor, siteId, 'BOOTH');
     const payment = UUID.test(id)
-      ? await this.prisma.payment.findFirst({ where: { id, siteId, operatorId: actor.id, method: 'CARD' } })
+      ? await this.prisma.payment.findFirst({ where: { id, siteId, operatorId: actor.id, method: { not: 'CASH' } } })
       : null;
     if (!payment) throw new NotFoundException('Unknown payment');
 
@@ -334,10 +340,11 @@ export class PaymentsService {
     const answer = gateway.isConfigured()
       ? await gateway.verify(payment.reference)
       : { kind: 'unknown' as const, data: null, message: 'not configured' };
+    await this.settlement.noteAttention(payment.reference, gateway.provider, answer.data);
     if (answer.kind === 'success' && answer.data) {
       const settled = await this.settlement.settleSuccess(payment.reference, answer.data, 'verify', gateway.provider);
       const now = await this.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
-      if (settled === 'amount-mismatch') {
+      if (settled === 'amount-mismatch' || settled === 'unexpected-method' || settled === 'attention') {
         throw new ConflictException(`${name} reports a payment that does not match this ticket. Not cancelled; tell the administrator.`);
       }
       return { outcome: 'ALREADY_PAID', forced: false, payment: await this.view(this.prisma, now) };
@@ -448,11 +455,8 @@ export class PaymentsService {
   private async refuseLivePending(siteId: string, of: { operatorId: string } | { ticketId: string }) {
     const pending = await this.prisma.payment.findFirst({ where: { siteId, status: 'PENDING', ...of } });
     if (!pending) return;
-    const { paymentWindowMinutes } = await this.prisma.siteSetting.findUniqueOrThrow({
-      where: { siteId },
-      select: { paymentWindowMinutes: true },
-    });
-    if (windowExpired(pending.createdAt, new Date(), paymentWindowMinutes)) {
+    const minutes = await this.settlement.windowMinutes(siteId, pending.provider);
+    if (windowExpired(pending.createdAt, new Date(), minutes)) {
       await this.settlement.verifyAndApply(pending.reference);
       const now = await this.prisma.payment.findUniqueOrThrow({ where: { id: pending.id }, select: { status: true } });
       if (now.status !== 'PENDING') return;
@@ -487,12 +491,9 @@ export class PaymentsService {
    * hands, all inside the site's payment window (verify-schedule.ts). The
    * sweep covers anything after it.
    */
-  private async scheduleChecks(siteId: string, reference: string, outcome: 'accepted' | 'unknown') {
-    const { paymentWindowMinutes } = await this.prisma.siteSetting.findUniqueOrThrow({
-      where: { siteId },
-      select: { paymentWindowMinutes: true },
-    });
-    for (const delay of verifyDelays(outcome, paymentWindowMinutes)) {
+  private async scheduleChecks(siteId: string, reference: string, outcome: 'accepted' | 'unknown', provider: Payment['provider']) {
+    const minutes = await this.settlement.windowMinutes(siteId, provider);
+    for (const delay of verifyDelays(outcome, minutes)) {
       await this.jobs.scheduleVerify(reference, delay);
     }
   }
@@ -510,6 +511,8 @@ export class PaymentsService {
       paidAt: payment.paidAt,
       // PAY-2: which gateway (display only; the app opens what it is given).
       provider: payment.provider,
+      // TRANSFER-1: set when Monnify reported money not ours to accept (never PAID).
+      attentionReason: payment.attentionReason,
       // The checkout only while there is something to pay on it.
       authorizationUrl: pending ? payment.authorizationUrl : null,
       accessCode: pending ? payment.accessCode : null,
@@ -527,6 +530,7 @@ export interface PaymentView {
   createdAt: Date;
   paidAt: Date | null;
   provider: Payment['provider'];
+  attentionReason: Payment['attentionReason'];
   authorizationUrl: string | null;
   accessCode: string | null;
   ticket: TicketSummary;
@@ -551,7 +555,8 @@ function outcomeOf(status: Payment['status']): CancelResult['outcome'] {
 }
 
 function subjectOf(ticketId: string, method: Method): string {
-  return `${ticketId}:${method}`;
+  // TRANSFER-1: an online start is the same request whatever it was confirmed as.
+  return `${ticketId}:${method === 'CASH' ? 'CASH' : 'ONLINE'}`;
 }
 
 /** Refused at the booth, checked under the ticket lock on the database clock: 409, nothing written. */

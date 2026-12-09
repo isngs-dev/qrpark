@@ -159,13 +159,13 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // T8: CARD payments that ended ABANDONED or FAILED within LATE_CHECK_MINUTES
+    // T8: CARD (TRANSFER-1: and ONLINE) payments that ended ABANDONED or FAILED within LATE_CHECK_MINUTES
     // (verifyEnded re-checks the time on the database clock). PAY-2: a Monnify
     // one also until MONNIFY_LATE_UNTIL_MINUTES after it was created (its
     // checkout lives 40 minutes).
     const ended = await this.prisma.$queryRaw<Array<{ reference: string }>>`
       SELECT reference FROM payment
-       WHERE site_id = ${siteId}::uuid AND method = 'CARD' AND status IN ('ABANDONED', 'FAILED')
+       WHERE site_id = ${siteId}::uuid AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')
          AND (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
               OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int)))
        ORDER BY updated_at ASC

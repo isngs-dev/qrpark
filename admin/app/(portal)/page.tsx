@@ -21,6 +21,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
   const breakdown = (s: Split) => [
     { label: `Cash (${s.cash.count})`, value: naira(s.cash.kobo) },
     { label: `Card (${s.card.count})`, value: naira(s.card.kobo) },
+    { label: `Transfer (${s.transfer.count})`, value: naira(s.transfer.kobo) },
   ];
 
   return (

@@ -73,12 +73,15 @@ export async function changePrice(_p: ActionState, form: FormData): Promise<Acti
 export async function updateSettings(_p: ActionState, form: FormData): Promise<ActionState> {
   const window = text(form, 'paymentWindowMinutes');
   if (!/^\d{1,2}$/.test(window)) return { error: 'The payment window is a whole number of minutes, 1 to 30.' };
+  const transferWindow = text(form, 'transferWindowMinutes');
+  if (!/^\d{1,2}$/.test(transferWindow)) return { error: 'The Monnify window is a whole number of minutes, 5 to 40.' };
   return write(
     '/admin/settings',
     'PATCH',
     {
       displayName: text(form, 'displayName'),
       paymentWindowMinutes: Number(window),
+      transferWindowMinutes: Number(transferWindow),
       // Empty clears the line on the ticket (the backend accepts "").
       receiptOrgName: text(form, 'receiptOrgName'),
       receiptContactLine: text(form, 'receiptContactLine'),

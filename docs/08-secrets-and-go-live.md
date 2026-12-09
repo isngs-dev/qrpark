@@ -42,6 +42,8 @@ by the owner.
 
 - [ ] **Production host decided** (open question in CLAUDE.md; test runs on one DigitalOcean droplet).
 - [ ] **Paystack live keys**: go-live approved; a live secret key (`sk_live_...`) in the production `.env` only; the backend's refusal of live keys lifted by a reviewed change; the live webhook URL set in Paystack's live settings.
+- [ ] **Monnify's live contract makes the MERCHANT bear the fee** (TRANSFER-1). Confirm it with Monnify in writing before live keys. If the customer bears it, Monnify's `amountPaid` exceeds our amount, and the exact-amount rule refuses every Monnify payment (each goes to the attention list, none is PAID). The sandbox card run (PAY-2 F) showed the fee taken from the settlement, not added to the customer's payment; the live contract is unconfirmed.
+- [ ] **Monnify answers which `paymentMethod` it reports when the customer pays through the USSD code shown on the transfer page** (TRANSFER-1). We offer only CARD and ACCOUNT_TRANSFER; any other method goes to the attention list as UNEXPECTED_METHOD and is never PAID. If Monnify reports USSD for such a payment, those customers' payments will need settling or refunding by hand.
 - [ ] **T6 decided** (docs/05-known-issues.md).
 - [ ] **Release keystore** for the Android app: your own keystore, made and kept by you, never in the repo; the release APK signed with it.
 - [ ] **Backups copied off the server** on a schedule (docs/07 step 11), with one restore rehearsed from an off-server copy.
@@ -54,3 +56,13 @@ by the owner.
 - [ ] **Forged `X-Forwarded-For` check** against the real Caddy: wrong sign-ins sent with a forged header are counted for the real client address, through the api and through the portal (as proved locally in 6a).
 - [ ] **DNS**: the production names' A records in GoDaddy DNS, checked against `ns57`/`ns58.domaincontrol.com` before Caddy starts.
 - [ ] **Known issues** in docs/05 reviewed: every one closed or accepted in writing (including T15, the flaky throttle-key test, and L1, the portal's npm audit finding).
+
+## Questions for Monnify (TRANSFER-1)
+
+Ask before live keys; record each answer here with its date and who answered.
+
+1. **Who bears the fee on our live contract?** It must be the merchant: if the customer bears it, `amountPaid` exceeds our amount and every payment goes to the attention list.
+2. **Which `paymentMethod` does the verify answer report when the customer pays through the USSD code shown on the transfer page?** (ACCOUNT_TRANSFER, or USSD?)
+3. **The live checkout host(s) and live secret-key format** (known issue T23).
+4. **How can a paid transfer be simulated in the sandbox?** The banking-app simulator (`websim.sdk.monnify.com`) answers "you have been blocked" (known issue T33).
+

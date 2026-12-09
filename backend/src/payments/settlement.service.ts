@@ -1,10 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
-import type { PaymentProvider, Prisma } from '@prisma/client';
+import type { Payment, PaymentProvider, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { GatewayRegistry } from '../gateways/payment-gateway';
 import { amountMatches, paystackPaidAt, windowExpired } from '../paystack/verdicts';
-import { monnifyPaid, monnifyStorable } from '../monnify/verdicts';
+import { ATTENTION_TEXT, monnifyAttention, monnifyConfirmedMethod, monnifyPaid, monnifyStorable } from '../monnify/verdicts';
 import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from '../jobs/verify-schedule';
 
 /**
@@ -27,7 +27,21 @@ import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from '../jobs/verify-s
  * whose keys are missing leaves its payments PENDING, never PAID.
  */
 
-export type SettleResult = 'settled' | 'duplicate' | 'already' | 'unknown-reference' | 'amount-mismatch' | 'wrong-provider';
+export type SettleResult =
+  | 'settled'
+  | 'duplicate'
+  | 'already'
+  | 'unknown-reference'
+  | 'amount-mismatch'
+  | 'wrong-provider'
+  // TRANSFER-1: Monnify's PAID came by a method we did not offer (attention).
+  | 'unexpected-method'
+  // TRANSFER-1: the payment is on the attention list: it is never settled.
+  | 'attention'
+  // TRANSFER-1: a Monnify payment settles only from its VERIFY answer.
+  | 'wrong-source';
+
+type AttentionWrite = { reason: NonNullable<Payment['attentionReason']>; amountPaidKobo: number | null };
 
 /** What is kept of Paystack's payload. The reusable card authorization code is dropped. */
 function storable(payload: Record<string, unknown>): Prisma.InputJsonValue {
@@ -71,6 +85,12 @@ export class SettlementService {
    *                            EXPIRED at exit; WARN LATE_SUCCESS_EXPIRED
    *   payment was ABANDONED    accepted (Paystack is the authority);
    *   or FAILED                WARN LATE_SUCCESS
+   *
+   * TRANSFER-1, Monnify: only from the VERIFY answer (never a webhook body).
+   * The method is set here, once: ONLINE becomes CARD or TRANSFER from
+   * Monnify's own paymentMethod, in the same update as SUCCESS or DUPLICATE
+   * (payment_guard). A method we did not offer, or a payment already on the
+   * attention list, is never settled.
    */
   async settleSuccess(
     reference: string,
@@ -94,13 +114,28 @@ export class SettlementService {
         if (status === 'SUCCESS' || status === 'DUPLICATE') return 'already';
 
         const payment = await tx.payment.findUniqueOrThrow({ where: { id: found.id } });
-        if (payment.method !== 'CARD') return 'already';
+        if (payment.method === 'CASH') return 'already';
         // PAY-2: only the payment's own gateway may settle it.
         if (payment.provider !== provider) {
           this.logger.error(`WRONG_PROVIDER for ${reference} via ${source}: an answer from ${provider} for a ${payment.provider} payment. Ignored.`);
           return 'wrong-provider';
         }
+        if (provider === 'MONNIFY' && source !== 'verify') {
+          this.logger.error(`WRONG_SOURCE for ${reference}: a Monnify payment settles only from its verify answer. Ignored.`);
+          return 'wrong-source';
+        }
+        if (payment.attentionReason !== null) {
+          this.logger.error(
+            `ATTENTION for ${reference} via ${source}: the payment is on the attention list (${payment.attentionReason}). ` +
+              'Not settled; the ticket is not paid. Handle it off-system.',
+          );
+          return 'attention';
+        }
         const confirmed = provider === 'MONNIFY' ? monnifyPaid(payment, data) : amountMatches(payment, data);
+        if (provider === 'MONNIFY' && !confirmed) {
+          const flagged = monnifyAttention(payment, data);
+          if (flagged) await this.writeAttention(tx, payment, flagged);
+        }
         if (!confirmed) {
           this.logger.error(
             `AMOUNT_MISMATCH for ${reference} via ${source}: ${provider}'s amount, currency, status or reference is not ` +
@@ -108,11 +143,21 @@ export class SettlementService {
           );
           return 'amount-mismatch';
         }
+        // TRANSFER-1: the method from Monnify's own answer; one we did not offer is never PAID.
+        let method: 'CARD' | 'TRANSFER' = 'CARD';
+        if (provider === 'MONNIFY') {
+          const fromAnswer = monnifyConfirmedMethod(payment.method, data);
+          if (fromAnswer === null) {
+            await this.writeAttention(tx, payment, monnifyAttention(payment, data) ?? { reason: 'UNEXPECTED_METHOD', amountPaidKobo: null });
+            return 'unexpected-method';
+          }
+          method = fromAnswer;
+        }
 
         if (ticket.payment_status === 'PAID') {
           await tx.payment.update({
             where: { id: payment.id },
-            data: { status: 'DUPLICATE', ...this.answerColumns(provider, data) },
+            data: { status: 'DUPLICATE', method, ...this.answerColumns(provider, data) },
           });
           // Names the payment's own gateway: a Monnify duplicate is refunded in Monnify's dashboard.
           const gateway = payment.provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
@@ -125,7 +170,7 @@ export class SettlementService {
 
         await tx.payment.update({
           where: { id: payment.id },
-          data: { status: 'SUCCESS', paidAt: ticket.db_now, ...this.answerColumns(provider, data) },
+          data: { status: 'SUCCESS', method, paidAt: ticket.db_now, ...this.answerColumns(provider, data) },
         });
         await tx.ticket.update({
           where: { id: found.ticketId },
@@ -141,11 +186,69 @@ export class SettlementService {
             `LATE_SUCCESS for ${reference} via ${source}: Paystack confirmed a payment marked ${status}. Ticket PAID.`,
           );
         }
-        this.logger.log(`Payment ${reference} SUCCESS via ${source}; ticket ${ticket.ticket_number} PAID`);
+        this.logger.log(`Payment ${reference} SUCCESS (${method}) via ${source}; ticket ${ticket.ticket_number} PAID`);
         return 'settled';
       },
       { timeout: 20_000 },
     );
+  }
+
+  /**
+   * TRANSFER-1 (condition 1): write the attention mark, and NOTHING else: the
+   * status, amount, paid time and method stay as they are (payment_guard
+   * refuses otherwise). Never on a SUCCESS or DUPLICATE payment (that money is
+   * already ours), never once handled; the same mark twice writes nothing.
+   */
+  private async writeAttention(
+    db: Prisma.TransactionClient | PrismaService,
+    payment: Pick<Payment, 'id' | 'reference' | 'attentionReason' | 'attentionAmountPaidKobo'>,
+    flag: AttentionWrite,
+  ): Promise<boolean> {
+    if (payment.attentionReason === flag.reason && payment.attentionAmountPaidKobo === flag.amountPaidKobo) return false;
+    const { count } = await db.payment.updateMany({
+      where: {
+        id: payment.id,
+        provider: 'MONNIFY',
+        status: { notIn: ['SUCCESS', 'DUPLICATE'] },
+        attentionResolvedAt: null,
+      },
+      data: { attentionReason: flag.reason, attentionAt: new Date(), attentionAmountPaidKobo: flag.amountPaidKobo },
+    });
+    if (count === 1) {
+      this.logger.error(`ATTENTION_${flag.reason} for ${payment.reference}: ${ATTENTION_TEXT[flag.reason]}`);
+    }
+    return count === 1;
+  }
+
+  /**
+   * TRANSFER-1: any verify answer for a Monnify payment that reports money not
+   * ours to accept goes to the attention list. Called before acting on the
+   * answer; changes nothing else.
+   */
+  async noteAttention(reference: string, provider: PaymentProvider, data: Record<string, unknown> | null): Promise<void> {
+    if (provider !== 'MONNIFY' || !data) return;
+    const siteId = await this.site.getId();
+    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, provider: 'MONNIFY' } });
+    if (!payment || payment.status === 'SUCCESS' || payment.status === 'DUPLICATE') return;
+    const flag = monnifyAttention(payment, data);
+    if (flag) await this.writeAttention(this.prisma, payment, flag);
+  }
+
+  /**
+   * TRANSFER-1: Monnify's signed REJECTED_PAYMENT notice for one of our
+   * payments. It may ONLY create an attention row (REJECTED, with the amount
+   * Monnify says was sent): never a status, never an amount, never PAID. On a
+   * payment already confirmed it writes nothing and logs an ERROR.
+   */
+  async noteRejected(reference: string, amountPaidKobo: number | null): Promise<'flagged' | 'confirmed' | 'unknown' | 'unchanged'> {
+    const siteId = await this.site.getId();
+    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, provider: 'MONNIFY' } });
+    if (!payment) return 'unknown';
+    if (payment.status === 'SUCCESS' || payment.status === 'DUPLICATE') {
+      this.logger.error(`MONNIFY_REJECTED for ${reference}, a payment already ${payment.status}: nothing recorded. Check it in the Monnify dashboard.`);
+      return 'confirmed';
+    }
+    return (await this.writeAttention(this.prisma, payment, { reason: 'REJECTED', amountPaidKobo })) ? 'flagged' : 'unchanged';
   }
 
   /** The payment's gateway says the charge failed. Only a PENDING payment of THAT gateway moves; SUCCESS is final. */
@@ -192,6 +295,7 @@ export class SettlementService {
     const gateway = this.gatewayOf(payment);
     if (!gateway) return;
     const answer = await gateway.verify(reference);
+    await this.noteAttention(reference, gateway.provider, answer.data);
     if (answer.kind === 'success' && answer.data) {
       await this.settleSuccess(reference, answer.data, 'verify', gateway.provider);
       return;
@@ -207,17 +311,14 @@ export class SettlementService {
       return;
     }
 
-    const setting = await this.prisma.siteSetting.findUniqueOrThrow({
-      where: { siteId },
-      select: { paymentWindowMinutes: true },
-    });
-    if (windowExpired(payment.createdAt, new Date(), setting.paymentWindowMinutes)) {
-      await this.abandon(payment.id, reference, `not paid within ${setting.paymentWindowMinutes} minutes`);
+    const minutes = await this.windowMinutes(siteId, payment.provider);
+    if (windowExpired(payment.createdAt, new Date(), minutes)) {
+      await this.abandon(payment.id, reference, `not paid within ${minutes} minutes`);
     }
   }
 
   /**
-   * T8: a CARD payment that already ENDED (ABANDONED or FAILED), asked again
+   * T8: a CARD (or, TRANSFER-1, an ONLINE) payment that already ENDED (ABANDONED or FAILED), asked again
    * within LATE_CHECK_MINUTES of ending (its updated_at, on the database
    * clock: every status change writes it, and nothing else touches an ended
    * payment). Only Paystack's SUCCESS changes anything, through the unchanged
@@ -235,15 +336,29 @@ export class SettlementService {
              provider
         FROM payment
        WHERE site_id = ${siteId}::uuid AND reference = ${reference}
-         AND method = 'CARD' AND status IN ('ABANDONED', 'FAILED')`;
+         AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')`;
     if (!found || !found.recent) return;
 
     const gateway = this.gatewayOf({ provider: found.provider, reference });
     if (!gateway) return;
     const answer = await gateway.verify(reference);
+    await this.noteAttention(reference, gateway.provider, answer.data);
     if (answer.kind === 'success' && answer.data) {
       await this.settleSuccess(reference, answer.data, 'verify', gateway.provider);
     }
+  }
+
+  /**
+   * TRANSFER-1: how long a PENDING payment may wait. A Monnify payment (card or
+   * transfer, the customer's choice) has the transfer window; Paystack's card
+   * keeps the payment window.
+   */
+  async windowMinutes(siteId: string, provider: PaymentProvider | null): Promise<number> {
+    const setting = await this.prisma.siteSetting.findUniqueOrThrow({
+      where: { siteId },
+      select: { paymentWindowMinutes: true, transferWindowMinutes: true },
+    });
+    return provider === 'MONNIFY' ? setting.transferWindowMinutes : setting.paymentWindowMinutes;
   }
 
   /** PENDING -> ABANDONED. A later Paystack SUCCESS can still settle it. */

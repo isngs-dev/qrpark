@@ -258,9 +258,9 @@ test('UI-1: byDay lists every day of the range, quiet days as zero, and adds up 
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual(res.body.byDay.map((d: { day: string }) => d.day), [yesterday, today]);
   const zero = { count: 0, kobo: 0 };
-  const sum = (k: 'cash' | 'card' | 'total') =>
+  const sum = (k: 'cash' | 'card' | 'transfer' | 'total') =>
     res.body.byDay.reduce((a: { count: number; kobo: number }, d: Record<string, { count: number; kobo: number }>) => ({ count: a.count + d[k].count, kobo: a.kobo + d[k].kobo }), zero);
-  for (const k of ['cash', 'card', 'total'] as const) assert.deepEqual(sum(k), res.body.total[k], `byDay ${k} adds up to total.${k}`);
+  for (const k of ['cash', 'card', 'transfer', 'total'] as const) assert.deepEqual(sum(k), res.body.total[k], `byDay ${k} adds up to total.${k}`);
   assert.ok(res.body.total.total.kobo > 0);
 });
 
@@ -269,8 +269,8 @@ test('UI-1: a range with no payment lists each day at zero (a quiet day never va
   const res = await admin('/admin/reports/finance?from=2020-02-27&to=2020-03-01');
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const zero = { count: 0, kobo: 0 };
-  assert.deepEqual(res.body.byDay, ['2020-02-27', '2020-02-28', '2020-02-29', '2020-03-01'].map((day) => ({ day, cash: zero, card: zero, total: zero })));
-  assert.deepEqual(res.body.total, { cash: zero, card: zero, total: zero });
+  assert.deepEqual(res.body.byDay, ['2020-02-27', '2020-02-28', '2020-02-29', '2020-03-01'].map((day) => ({ day, cash: zero, card: zero, transfer: zero, total: zero })));
+  assert.deepEqual(res.body.total, { cash: zero, card: zero, transfer: zero, total: zero });
 });
 
 // ================================================================ UI-1: Finance analytics
@@ -306,7 +306,7 @@ async function paidAt(w: Awaited<ReturnType<typeof world>>, cat: { id: string },
 }
 
 type M = { count: number; kobo: number };
-const sumOf = (rows: Array<Record<'cash' | 'card' | 'total', M>>, k: 'cash' | 'card' | 'total') =>
+const sumOf = (rows: Array<Record<'cash' | 'card' | 'transfer' | 'total', M>>, k: 'cash' | 'card' | 'transfer' | 'total') =>
   rows.reduce((a, x) => ({ count: a.count + x[k].count, kobo: a.kobo + x[k].kobo }), { count: 0, kobo: 0 });
 
 test('UI-1 analytics: day buckets, hour of day, vehicle type, the previous period and the KPIs, all from the database', async () => {
@@ -324,14 +324,14 @@ test('UI-1 analytics: day buckets, hour of day, vehicle type, the previous perio
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const b = res.body;
   const zero = { count: 0, kobo: 0 };
-  assert.deepEqual(b.total, { cash: { count: 2, kobo: 100_000 }, card: { count: 1, kobo: 120_000 }, total: { count: 3, kobo: 220_000 } });
+  assert.deepEqual(b.total, { cash: { count: 2, kobo: 100_000 }, card: { count: 1, kobo: 120_000 }, transfer: zero, total: { count: 3, kobo: 220_000 } });
 
   // The trend: the backend chose day buckets and summed them.
   assert.equal(b.trend.bucket, 'day');
   assert.deepEqual(b.trend.buckets, [
-    { start: d, end: d, cash: { count: 1, kobo: 50_000 }, card: { count: 1, kobo: 120_000 }, total: { count: 2, kobo: 170_000 } },
-    { start: plusDays(d, 1), end: plusDays(d, 1), cash: zero, card: zero, total: zero },
-    { start: plusDays(d, 2), end: plusDays(d, 2), cash: { count: 1, kobo: 50_000 }, card: zero, total: { count: 1, kobo: 50_000 } },
+    { start: d, end: d, cash: { count: 1, kobo: 50_000 }, card: { count: 1, kobo: 120_000 }, transfer: zero, total: { count: 2, kobo: 170_000 } },
+    { start: plusDays(d, 1), end: plusDays(d, 1), cash: zero, card: zero, transfer: zero, total: zero },
+    { start: plusDays(d, 2), end: plusDays(d, 2), cash: { count: 1, kobo: 50_000 }, card: zero, transfer: zero, total: { count: 1, kobo: 50_000 } },
   ]);
 
   // Hour of day (Lagos): all 24 hours, quiet ones at zero, adding up to the total.
@@ -339,7 +339,7 @@ test('UI-1 analytics: day buckets, hour of day, vehicle type, the previous perio
   assert.deepEqual(b.byHour[9].total, { count: 2, kobo: 170_000 });
   assert.deepEqual(b.byHour[15].total, { count: 1, kobo: 50_000 });
   assert.deepEqual(b.byHour[10].total, zero);
-  for (const k of ['cash', 'card', 'total'] as const) assert.deepEqual(sumOf(b.byHour, k), b.total[k], `byHour ${k}`);
+  for (const k of ['cash', 'card', 'transfer', 'total'] as const) assert.deepEqual(sumOf(b.byHour, k), b.total[k], `byHour ${k}`);
 
   // Vehicle type, from the ticket's snapshot, largest first.
   assert.deepEqual(b.byCategory.map((c: { category: { name: string }; total: M }) => [c.category.name, c.total]), [
@@ -347,12 +347,12 @@ test('UI-1 analytics: day buckets, hour of day, vehicle type, the previous perio
     ['Car', { count: 2, kobo: 100_000 }],
   ]);
   assert.equal(b.byCategory[0].category.code, lorry.code);
-  for (const k of ['cash', 'card', 'total'] as const) assert.deepEqual(sumOf(b.byCategory, k), b.total[k], `byCategory ${k}`);
+  for (const k of ['cash', 'card', 'transfer', 'total'] as const) assert.deepEqual(sumOf(b.byCategory, k), b.total[k], `byCategory ${k}`);
 
   // The period of equal length just before.
   assert.deepEqual(b.previous, {
     from: plusDays(d, -3), to: plusDays(d, -1),
-    total: { cash: { count: 1, kobo: 50_000 }, card: zero, total: { count: 1, kobo: 50_000 } },
+    total: { cash: { count: 1, kobo: 50_000 }, card: zero, transfer: zero, total: { count: 1, kobo: 50_000 } },
   });
 
   // KPIs: average 220,000 / 3 = 73,333.33 -> 73,333 kobo; best day by revenue; busiest hour by payments.
@@ -372,7 +372,7 @@ test('UI-1 analytics: a long range is summed by week (Monday starts) and the wee
   assert.equal(trend.buckets[0].start, d);
   assert.equal(trend.buckets.at(-1).end, plusDays(d, 59));
   for (const x of trend.buckets.slice(1)) assert.equal(new Date(`${x.start}T00:00:00Z`).getUTCDay(), 1, `${x.start} is a Monday`);
-  for (const k of ['cash', 'card', 'total'] as const) assert.deepEqual(sumOf(trend.buckets, k), total[k], `weeks ${k}`);
+  for (const k of ['cash', 'card', 'transfer', 'total'] as const) assert.deepEqual(sumOf(trend.buckets, k), total[k], `weeks ${k}`);
   assert.deepEqual(total.total, { count: 3, kobo: 150_000 });
 });
 
@@ -380,7 +380,7 @@ test('UI-1 analytics: a range with no payment has zero buckets and hours, no veh
   const res = await admin('/admin/reports/finance?from=2020-02-27&to=2020-03-01');
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const zero = { count: 0, kobo: 0 };
-  const split = { cash: zero, card: zero, total: zero };
+  const split = { cash: zero, card: zero, transfer: zero, total: zero };
   assert.equal(res.body.trend.bucket, 'day');
   assert.deepEqual(res.body.trend.buckets.map((x: { total: M }) => x.total), [zero, zero, zero, zero]);
   assert.equal(res.body.byHour.length, 24);

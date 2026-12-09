@@ -9,6 +9,7 @@ import { isSandboxApiKey } from '../monnify/verdicts';
 import {
   assertCode,
   assertPaymentWindow,
+  assertTransferWindow,
   assertPriceKobo,
   cleanDisplayName,
   cleanName,
@@ -29,6 +30,7 @@ const GATE = { id: true, code: true, name: true, direction: true, isActive: true
 const SETTINGS = {
   displayName: true,
   paymentWindowMinutes: true,
+  transferWindowMinutes: true,
   receiptOrgName: true,
   receiptContactLine: true,
   updatedAt: true,
@@ -171,6 +173,7 @@ export class ConfigService {
     input: {
       displayName?: string;
       paymentWindowMinutes?: number;
+      transferWindowMinutes?: number;
       receiptOrgName?: string | null;
       receiptContactLine?: string | null;
     },
@@ -180,6 +183,7 @@ export class ConfigService {
     const data: {
       displayName?: string;
       paymentWindowMinutes?: number;
+      transferWindowMinutes?: number;
       receiptOrgName?: string | null;
       receiptContactLine?: string | null;
     } = {};
@@ -187,6 +191,10 @@ export class ConfigService {
     if (input.paymentWindowMinutes !== undefined) {
       assertPaymentWindow(input.paymentWindowMinutes);
       data.paymentWindowMinutes = input.paymentWindowMinutes;
+    }
+    if (input.transferWindowMinutes !== undefined) {
+      assertTransferWindow(input.transferWindowMinutes);
+      data.transferWindowMinutes = input.transferWindowMinutes;
     }
     if (input.receiptOrgName !== undefined) data.receiptOrgName = cleanReceiptLine(input.receiptOrgName, 'receiptOrgName');
     if (input.receiptContactLine !== undefined) {

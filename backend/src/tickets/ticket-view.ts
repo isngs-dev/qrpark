@@ -27,7 +27,7 @@ export interface TicketSummary {
   paymentStatus: 'UNPAID' | 'PAID';
   validationStatus: 'NOT_VALIDATED' | 'VALIDATED';
   paidAt: Date | null;
-  paymentMethod: 'CASH' | 'CARD' | null;
+  paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | null;
 }
 
 /** The columns of a summary, for `FROM ticket t LEFT JOIN payment pp ON pp.id = t.paid_payment_id`. */
@@ -48,7 +48,7 @@ export interface SummaryRow {
   payment_status: 'UNPAID' | 'PAID';
   validation_status: 'NOT_VALIDATED' | 'VALIDATED';
   paid_at: Date | null;
-  payment_method: 'CASH' | 'CARD' | null;
+  payment_method: 'CASH' | 'CARD' | 'TRANSFER' | null;
   expired: boolean;
 }
 

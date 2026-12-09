@@ -7,6 +7,8 @@ import {
   MAX_KOBO,
   MAX_PAYMENT_WINDOW_MINUTES,
   MIN_PAYMENT_WINDOW_MINUTES,
+  MAX_TRANSFER_WINDOW_MINUTES,
+  MIN_TRANSFER_WINDOW_MINUTES,
 } from './config-rules';
 
 /**
@@ -51,6 +53,10 @@ class UpdateSettingsDto {
 
   @present('paymentWindowMinutes') @IsInt() @Min(MIN_PAYMENT_WINDOW_MINUTES) @Max(MAX_PAYMENT_WINDOW_MINUTES)
   paymentWindowMinutes?: number;
+
+  // TRANSFER-1: the window for a Monnify payment (card or transfer).
+  @present('transferWindowMinutes') @IsInt() @Min(MIN_TRANSFER_WINDOW_MINUTES) @Max(MAX_TRANSFER_WINDOW_MINUTES)
+  transferWindowMinutes?: number;
 
   // null or "" clears the line.
   @ValidateIf((o: UpdateSettingsDto) => o.receiptOrgName !== undefined && o.receiptOrgName !== null)
