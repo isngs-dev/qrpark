@@ -24,7 +24,21 @@ after(async () => {
   await t?.close();
 });
 
-const addr = () => `198.51.100.${1 + Math.floor(Math.random() * 250)}`;
+/**
+ * An address of its own for one test: handed out in order, never twice in this file (a random
+ * draw from 250 could repeat, and the address the 30-failure test blocks would then refuse a later
+ * test), and checked to have no throttle count for this site before use. No retry: it fails loudly.
+ */
+let addrSeq = 0;
+async function addr(): Promise<string> {
+  addrSeq += 1;
+  if (addrSeq > 254) throw new Error('addr: no address left in 198.51.100.0/24');
+  const ip = `198.51.100.${addrSeq}`;
+  if (await redis.exists(throttleKeys(process.env.JWT_SECRET!, t.siteId, 'unused', ip).ip)) {
+    throw new Error(`addr: ${ip} already has a throttle count for this site`);
+  }
+  return ip;
+}
 const tag = () => randomBytes(3).toString('hex');
 
 async function login(username: string, password: string, ip: string) {
@@ -56,7 +70,7 @@ const throttled = async () =>
 
 test('5 wrong passwords from one address: the 6th attempt is 429 with Retry-After, and the right password is refused too', async () => {
   const u = await operator();
-  const ip = addr();
+  const ip = await addr();
   for (let i = 1; i <= LIMITS.pair; i++) assert.equal((await login(u.username, 'wrong-password-x', ip)).status, 401, `attempt ${i}`);
   const sixth = await login(u.username, 'wrong-password-x', ip);
   assert.equal(sixth.status, 429);
@@ -69,7 +83,7 @@ test('5 wrong passwords from one address: the 6th attempt is 429 with Retry-Afte
 
 test('the same 429 answer for a real username and an unknown one', async () => {
   const u = await operator();
-  const ipA = addr();
+  const ipA = await addr();
   const ipB = '192.0.2.200';
   const unknown = `nobody.${tag()}`;
   for (let i = 0; i < LIMITS.pair; i++) {
@@ -85,7 +99,7 @@ test('the same 429 answer for a real username and an unknown one', async () => {
 
 test('a single person cannot lock an account from elsewhere: the owner signs in from another address', async () => {
   const u = await operator();
-  const attacker = addr();
+  const attacker = await addr();
   for (let i = 0; i < LIMITS.pair + 3; i++) await login(u.username, 'wrong-password-x', attacker);
   assert.equal((await login(u.username, u.password, '192.0.2.10')).status, 200);
 });
@@ -99,7 +113,7 @@ test('20 failures across addresses block the username everywhere, even with the 
 });
 
 test('30 failures from one address (any usernames) block that address', async () => {
-  const ip = addr();
+  const ip = await addr();
   for (let i = 0; i < LIMITS.ip; i++) assert.equal((await login(`spray.${tag()}`, 'wrong-password-x', ip)).status, 401);
   const u = await operator();
   assert.equal((await login(u.username, u.password, ip)).status, 429);
@@ -108,7 +122,7 @@ test('30 failures from one address (any usernames) block that address', async ()
 
 test('a successful sign-in clears the pair\'s count', async () => {
   const u = await operator();
-  const ip = addr();
+  const ip = await addr();
   for (let i = 0; i < LIMITS.pair - 1; i++) await login(u.username, 'wrong-password-x', ip);
   assert.equal((await login(u.username, u.password, ip)).status, 200);
   for (let i = 0; i < LIMITS.pair - 1; i++) assert.equal((await login(u.username, 'wrong-password-x', ip)).status, 401, 'counting again from zero');
@@ -119,7 +133,7 @@ test('a successful sign-in clears the pair\'s count', async () => {
 
 test('one LOGIN_THROTTLED audit row per block, no signed-in actor, no typed value and no address', async () => {
   const u = await operator();
-  const ip = addr();
+  const ip = await addr();
   const before = (await throttled()).length;
   for (let i = 0; i < LIMITS.pair + 4; i++) await login(u.username, 'wrong-password-x', ip);
   const rows = (await throttled()).slice(before);
@@ -155,7 +169,7 @@ test('the audit view shows a throttle row with "—" for who, and only the allow
 
 test('every throttle key in Redis has a TTL and holds a hash, never a username or an address', async () => {
   const u = await operator();
-  const ip = addr();
+  const ip = await addr();
   for (let i = 0; i < 3; i++) await login(u.username, 'wrong-password-x', ip);
   // This test's own three keys: nothing else can touch them, so each must exist with a TTL.
   const own = throttleKeys(process.env.JWT_SECRET!, t.siteId, u.username, ip);
@@ -178,7 +192,7 @@ test('every throttle key in Redis has a TTL and holds a hash, never a username o
 
 test('an admin resetting the password clears the block: the new password works at once', async () => {
   const u = await operator();
-  const ip = addr();
+  const ip = await addr();
   for (let i = 0; i < LIMITS.pair; i++) await login(u.username, 'wrong-password-x', ip);
   assert.equal((await login(u.username, u.password, ip)).status, 429);
   const newPassword = `new-${randomBytes(9).toString('hex')}`;
@@ -189,7 +203,7 @@ test('an admin resetting the password clears the block: the new password works a
 
 test('the unthrottle command clears a username\'s block', async () => {
   const u = await operator();
-  const ip = addr();
+  const ip = await addr();
   for (let i = 0; i < LIMITS.pair; i++) await login(u.username, 'wrong-password-x', ip);
   assert.equal((await login(u.username, u.password, ip)).status, 429);
   const cleared = await unthrottle(u.username.toUpperCase(), { ...process.env, SITE_CODE: t.siteCode });
@@ -221,7 +235,7 @@ test('an unknown username still pays for a password hash: no timing difference t
 
 test('50 wrong passwords at once from one address: exactly 5 are checked (401), 45 refused (429)', async () => {
   const u = await operator();
-  const ip = addr();
+  const ip = await addr();
   const results = await Promise.all(Array.from({ length: 50 }, () => login(u.username, 'wrong-password-x', ip)));
   const count = (s: number) => results.filter((r) => r.status === s).length;
   assert.equal(count(401), LIMITS.pair);

@@ -5,6 +5,7 @@ import * as argon2 from 'argon2';
 import { bootTestApp, call, type TestApp } from '../test-support/app';
 import { startCard } from '../test-support/payments';
 import { fakeTicketNumber, fakeToken } from '../test-support/db';
+import { plusDays, quietDay } from '../test-support/quiet-days';
 import { as, newKey } from '../test-support/tickets';
 import { CSV_MAX_DAYS, JSON_MAX_DAYS } from './report-rules';
 
@@ -275,13 +276,8 @@ test('UI-1: a range with no payment lists each day at zero (a quiet day never va
 
 // ================================================================ UI-1: Finance analytics
 
-/** A Lagos day long ago that no other test writes to, different on every run (rows are never removed). */
-function quietDay(): string {
-  const start = Date.UTC(1995, 0, 10);
-  const days = Math.floor((Date.UTC(2015, 11, 1) - start) / 86_400_000);
-  return new Date(start + Math.floor(Math.random() * days) * 86_400_000).toISOString().slice(0, 10);
-}
-const plusDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+// quietDay (test-support/quiet-days.ts): a day long ago in a window no other caller in this
+// process is given, checked empty for this site before use; callers stay within day-7 .. day+62.
 
 /** A ticket issued on [day] (Lagos) and a payment recorded the same day at [paidHhmm]. */
 async function paidAt(w: Awaited<ReturnType<typeof world>>, cat: { id: string }, day: string, paidHhmm: string, method: 'CASH' | 'CARD', status: 'SUCCESS' | 'FAILED' = 'SUCCESS') {
@@ -313,7 +309,7 @@ test('UI-1 analytics: day buckets, hour of day, vehicle type, the previous perio
   const w = await world();
   const car = w.cat; // 50,000
   const lorry = await category('Lorry', 120_000);
-  const d = quietDay();
+  const d = await quietDay(t.prisma, t.siteId);
   await paidAt(w, car, d, '09:30', 'CASH');
   await paidAt(w, lorry, d, '09:45', 'CARD');
   await paidAt(w, car, plusDays(d, 2), '15:00', 'CARD', 'FAILED'); // an attempt: never revenue
@@ -361,7 +357,7 @@ test('UI-1 analytics: day buckets, hour of day, vehicle type, the previous perio
 
 test('UI-1 analytics: a long range is summed by week (Monday starts) and the weeks add up to the total', async () => {
   const w = await world();
-  const d = quietDay();
+  const d = await quietDay(t.prisma, t.siteId);
   await paidAt(w, w.cat, d, '10:00', 'CASH');
   await paidAt(w, w.cat, plusDays(d, 30), '12:00', 'CARD');
   await paidAt(w, w.cat, plusDays(d, 59), '17:00', 'CASH');
