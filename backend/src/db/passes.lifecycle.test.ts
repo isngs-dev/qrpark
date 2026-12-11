@@ -114,13 +114,15 @@ async function passPayment(
   const method = o.method ?? 'CASH';
   const status = o.status ?? (method === 'CASH' ? 'SUCCESS' : 'PENDING');
   const amount = o.amount ?? (await one<{ a: number }>(tx, `SELECT amount_kobo AS a FROM pass_period WHERE id = $1::uuid`, periodId)).a;
+  // PASS-2: a pass payment that is not cash comes from a link (payment_pass_link_check).
+  const link = method === 'ONLINE' ? await payLink(tx, fx, periodId) : null;
   const r = await one<{ id: string }>(
     tx,
     `INSERT INTO payment (id, site_id, pass_period_id, method, reference, idempotency_key, operator_id, gate_id, device_ref,
-       amount_kobo, status, paid_at, updated_at, provider)
+       amount_kobo, status, paid_at, updated_at, provider, pass_pay_link_id)
      VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::payment_method, $4, $5, $6::uuid, $7::uuid, 'admin-portal',
        $8::int, $9::payment_status, CASE WHEN $9 = 'SUCCESS' THEN now() END, now(),
-       CASE WHEN $3 = 'ONLINE' THEN 'MONNIFY'::payment_provider END)
+       CASE WHEN $3 = 'ONLINE' THEN 'MONNIFY'::payment_provider END, $10::uuid)
      RETURNING id::text`,
     fx.siteId,
     periodId,
@@ -131,6 +133,27 @@ async function passPayment(
     o.gateId ?? null,
     amount,
     status,
+    link,
+  );
+  return r.id;
+}
+
+/** PASS-2: a payment link for the period (a live one replaced); its token hash is random. */
+async function payLink(tx: Tx, fx: Fixture, periodId: string) {
+  await tx.$executeRawUnsafe(
+    `UPDATE pass_pay_link SET revoked_at = now(), revoked_by = $2::uuid, revoked_reason = 'REPLACED'
+      WHERE pass_period_id = $1::uuid AND revoked_at IS NULL AND used_at IS NULL`,
+    periodId,
+    fx.adminId,
+  );
+  const r = await one<{ id: string }>(
+    tx,
+    `INSERT INTO pass_pay_link (id, site_id, pass_period_id, token_hash, created_by)
+     VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3, $4::uuid) RETURNING id::text`,
+    fx.siteId,
+    periodId,
+    randomBytes(32).toString('hex'),
+    fx.adminId,
   );
   return r.id;
 }
@@ -643,7 +666,8 @@ test('condition 3: a cancelled pass is never PAID, even when its ended payment l
     const pp = await period(tx, fx, p, 1);
     const pay = await passPayment(tx, fx, pp, { method: 'ONLINE', status: 'ABANDONED' });
     await tx.$executeRawUnsafe(`UPDATE pass SET cancelled_at = now(), cancelled_by = $2::uuid, cancel_reason = 'x' WHERE id = $1::uuid`, p, fx.adminId);
-    await tx.$executeRawUnsafe(`UPDATE payment SET status = 'SUCCESS', method = 'CARD', paid_at = now() WHERE id = $1::uuid`, pay);
+    // PASS-2: an online pass payment is confirmed only with Monnify's answer stored (payment_pass_online_guard).
+    await tx.$executeRawUnsafe(`UPDATE payment SET status = 'SUCCESS', method = 'CARD', paid_at = now(), gateway_event = '{}' WHERE id = $1::uuid`, pay);
     await markPaid(tx, pp, pay);
   });
   assertRefusedBy(refused, 'the pass is cancelled');

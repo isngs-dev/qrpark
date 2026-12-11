@@ -55,7 +55,7 @@ export interface GatewayVerifyResult {
 export interface CardGateway {
   readonly provider: PaymentProvider;
   isConfigured(): boolean;
-  initialize(request: { reference: string; amountKobo: number; email: string }): Promise<GatewayInitResult>;
+  initialize(request: { reference: string; amountKobo: number; email: string; description?: string }): Promise<GatewayInitResult>;
   verify(reference: string): Promise<GatewayVerifyResult>;
 }
 
@@ -78,6 +78,11 @@ export class GatewayRegistry {
   forPayment(payment: { provider: PaymentProvider | null }): CardGateway {
     if (payment.provider === null) throw new Error('A cash payment has no gateway');
     return this.of(payment.provider);
+  }
+
+  /** PASS-2: a pass link's payment is always Monnify, whatever PAYMENT_PROVIDER says (owner, 2026-12-11). */
+  forPassLink(): CardGateway {
+    return this.of('MONNIFY');
   }
 
   private of(provider: PaymentProvider): CardGateway {

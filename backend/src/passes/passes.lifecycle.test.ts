@@ -99,12 +99,23 @@ async function upload(bytes: Buffer, contentType = 'image/png', userId = t.users
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
-/** A pass payment written as PASS-2's link would write it: ONLINE, Monnify, PENDING, by the admin. */
+/**
+ * A pass payment written as PASS-2's link writes it: ONLINE, Monnify, PENDING, by the admin.
+ * PASS-2: a pass payment that is not cash comes from a link (payment_pass_link_check), so a
+ * link is made for it first (any live one of the period replaced).
+ */
 async function onlinePayment(periodId: string, amountKobo: number, status: 'PENDING' | 'ABANDONED' | 'FAILED' = 'PENDING') {
+  await t.prisma.$executeRaw`
+    UPDATE pass_pay_link SET revoked_at = now(), revoked_by = ${t.users.admin.id}::uuid, revoked_reason = 'REPLACED'
+     WHERE pass_period_id = ${periodId}::uuid AND revoked_at IS NULL AND used_at IS NULL`;
+  const link = await t.prisma.passPayLink.create({
+    data: { siteId: t.siteId, passPeriodId: periodId, tokenHash: randomBytes(32).toString('hex'), createdById: t.users.admin.id },
+  });
   return t.prisma.payment.create({
     data: {
       siteId: t.siteId,
       passPeriodId: periodId,
+      passPayLinkId: link.id,
       amountKobo,
       method: 'ONLINE',
       provider: 'MONNIFY',
@@ -420,7 +431,7 @@ test('no plate (or holder name, phone or email) in a server log line: create, re
   const onlinePlate = `LOGO ${randomBytes(3).toString('hex').toUpperCase()}`;
   const online = await newPass({ plate: onlinePlate });
   const payment = await onlinePayment(online.body.awaitingPayment.periodId, 1_500_000, 'PENDING');
-  assert.equal(await passes.settleOnlinePaid(payment.id, 'CARD'), 'settled');
+  assert.equal(await settlement.settleSuccess(payment.reference, monnifyAnswer(payment.reference, 1_500_000).data!, 'verify', 'MONNIFY'), 'settled');
 
   const lines = t.logs.slice(from);
   assert.ok(lines.some((l) => l.includes(online.body.id)), 'the settle log names the pass by its id');
@@ -456,8 +467,9 @@ test('condition 3: a payment Monnify confirms for a pass cancelled meanwhile goe
   const payment = await onlinePayment(periodId, 1_500_000, 'ABANDONED');
   assert.equal((await admin('POST', `/admin/passes/${p.body.id}/cancel`, { reason: 'Customer left' })).status, 200);
 
-  assert.equal(await passes.settleOnlinePaid(payment.id, 'CARD'), 'attention');
-  assert.equal(await passes.settleOnlinePaid(payment.id, 'CARD'), 'attention', 'a second answer changes nothing');
+  const paidAnswer = monnifyAnswer(payment.reference, 1_500_000).data!;
+  assert.equal(await settlement.settleSuccess(payment.reference, paidAnswer, 'verify', 'MONNIFY'), 'attention');
+  assert.equal(await settlement.settleSuccess(payment.reference, paidAnswer, 'verify', 'MONNIFY'), 'attention', 'a second answer changes nothing');
 
   const after = await t.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
   assert.equal(after.status, 'ABANDONED');
@@ -477,11 +489,12 @@ test('condition 3: a payment Monnify confirms for a pass cancelled meanwhile goe
   assert.ok(t.logs.some((l) => l.includes('ATTENTION_PASS_CANCELLED') && l.includes(payment.reference)));
 });
 
-test('settleOnlinePaid (PASS-2 core): a confirmed link payment makes the period PAID and issues the QR', async () => {
+test('PASS-2 core: Monnify confirming a link payment makes the period PAID and issues the QR', async () => {
   const p = await newPass();
   const payment = await onlinePayment(p.body.awaitingPayment.periodId, 1_500_000, 'PENDING');
-  assert.equal(await passes.settleOnlinePaid(payment.id, 'TRANSFER'), 'settled');
-  assert.equal(await passes.settleOnlinePaid(payment.id, 'TRANSFER'), 'already');
+  const answer = monnifyAnswer(payment.reference, 1_500_000, { paymentMethod: 'ACCOUNT_TRANSFER' }).data!;
+  assert.equal(await settlement.settleSuccess(payment.reference, answer, 'verify', 'MONNIFY'), 'settled');
+  assert.equal(await settlement.settleSuccess(payment.reference, answer, 'verify', 'MONNIFY'), 'already');
   const view = (await admin('GET', `/admin/passes/${p.body.id}`)).body;
   assert.equal(view.state, 'ACTIVE');
   assert.equal(view.periods[0].paid.method, 'TRANSFER');
@@ -490,7 +503,7 @@ test('settleOnlinePaid (PASS-2 core): a confirmed link payment makes the period 
 
 // -------------------------------------------------------------- condition 5
 
-test('condition 5: the sweep, the delayed check, the late check and ticket settlement leave pass payments alone until PASS-2', async () => {
+test('condition 5, PASS-2: the sweep and the late check now verify pass link payments with Monnify (never Paystack)', async () => {
   const pending = await newPass();
   const ended = await newPass();
   const a = await onlinePayment(pending.body.awaitingPayment.periodId, 1_500_000, 'PENDING');
@@ -498,23 +511,18 @@ test('condition 5: the sweep, the delayed check, the late check and ticket settl
   // Old enough for the sweep; the ended one inside the late window.
   await t.prisma.$executeRaw`UPDATE payment SET created_at = now() - interval '20 minutes' WHERE id = ${a.id}::uuid`;
   for (const p of [a, b]) t.monnify.verifyAnswers.set(p.reference, monnifyAnswer(p.reference, 1_500_000));
-  const calls = t.monnify.verifyCalls.length + t.paystack.verifyCalls.length;
+  const paystackCalls = t.paystack.verifyCalls.length;
 
   await jobs.sweep();
-  for (const p of [a, b]) {
-    await jobs.verifyOne(p.reference);
-    await settlement.verifyAndApply(p.reference);
-    await settlement.verifyEnded(p.reference);
-    assert.equal(await settlement.settleSuccess(p.reference, monnifyAnswer(p.reference, 1_500_000).data!, 'verify', 'MONNIFY'), 'unknown-reference');
-  }
 
-  assert.equal(t.monnify.verifyCalls.length + t.paystack.verifyCalls.length, calls, 'no gateway was asked about a pass payment');
-  const rows = await t.prisma.payment.findMany({ where: { id: { in: [a.id, b.id] } }, orderBy: { status: 'asc' } });
-  assert.deepEqual(rows.map((r) => [r.status, r.attentionReason]).sort(), [['ABANDONED', null], ['PENDING', null]]);
+  assert.equal(t.paystack.verifyCalls.length, paystackCalls, 'Paystack is never asked about a pass payment');
+  assert.ok(t.monnify.verifyCalls.includes(a.reference) && t.monnify.verifyCalls.includes(b.reference));
+  const rows = await t.prisma.payment.findMany({ where: { id: { in: [a.id, b.id] } } });
+  assert.deepEqual(rows.map((r) => r.status), ['SUCCESS', 'SUCCESS']);
   for (const p of [pending, ended]) {
-    assert.equal((await t.prisma.passPeriod.findUniqueOrThrow({ where: { id: p.body.awaitingPayment.periodId } })).status, 'UNPAID');
+    assert.equal((await t.prisma.passPeriod.findUniqueOrThrow({ where: { id: p.body.awaitingPayment.periodId } })).status, 'PAID');
   }
-  assert.ok(t.logs.some((l) => l.includes('PASS_PAYMENT_IGNORED')));
+  assert.ok(!t.logs.some((l) => l.includes('PASS_PAYMENT_IGNORED')));
 });
 
 // -------------------------------------------------------------------- finance

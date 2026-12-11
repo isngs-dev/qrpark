@@ -11,7 +11,8 @@ import { RedisService } from '../redis.service';
  */
 
 /** Requests per address per minute. */
-export const PUBLIC_LIMITS = { return: 30, webhook: 120 } as const;
+// PASS-2: the public pay page's two calls (POST /pass-pay/view, /pass-pay/checkout).
+export const PUBLIC_LIMITS = { return: 30, webhook: 120, 'pay-view': 20, 'pay-checkout': 6 } as const;
 const WINDOW_MS = 60_000;
 /** How long a queued verify for one reference blocks another. */
 export const VERIFY_DEDUPE_MS = 60_000;
@@ -28,7 +29,9 @@ export class PublicThrottle {
 
   /** True when this address may make one more [route] request now. */
   async allow(route: keyof typeof PUBLIC_LIMITS, address: string): Promise<boolean> {
-    const key = `pay2:throttle:${route}:${createHash('sha256').update(address).digest('hex').slice(0, 32)}`;
+    // PASS-2: the pay page's limits keep their own prefix, apart from PAY-2's return and webhook limits.
+    const prefix = route === 'pay-view' || route === 'pay-checkout' ? 'pass-pay:throttle' : 'pay2:throttle';
+    const key = `${prefix}:${route}:${createHash('sha256').update(address).digest('hex').slice(0, 32)}`;
     try {
       const count = Number(await this.redis.connection().eval(HIT, 1, key, WINDOW_MS));
       return count <= PUBLIC_LIMITS[route];

@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
-import { SettlementService } from '../payments/settlement.service';
+import { GATEWAY_PAYMENTS, SettlementService } from '../payments/settlement.service';
 import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from './verify-schedule';
 
 /**
@@ -132,8 +132,8 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
    * the booth before this check fired): asked again (T8).
    */
   async verifyOne(reference: string): Promise<void> {
-    // PASS-1: ticket payments only, until PASS-2 handles pass payments.
-    const payment = await this.prisma.payment.findFirst({ where: { reference, ticketId: { not: null } }, select: { status: true } });
+    // PASS-2: ticket payments and pass link payments (Monnify), with the same protections.
+    const payment = await this.prisma.payment.findFirst({ where: { reference, ...GATEWAY_PAYMENTS }, select: { status: true } });
     if (!payment) return;
     if (payment.status === 'PENDING') return this.settlement.verifyAndApply(reference);
     if (payment.status === 'ABANDONED' || payment.status === 'FAILED') return this.settlement.verifyEnded(reference);
@@ -143,8 +143,8 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
   async sweep(): Promise<void> {
     const siteId = await this.site.getId();
     const stale = await this.prisma.payment.findMany({
-      // PASS-1: ticket payments only, until PASS-2 handles pass payments.
-      where: { siteId, status: 'PENDING', ticketId: { not: null }, createdAt: { lt: new Date(Date.now() - VERIFY_FALLBACK_MS) } },
+      // PASS-2: ticket payments and pass link payments (Monnify).
+      where: { siteId, status: 'PENDING', ...GATEWAY_PAYMENTS, createdAt: { lt: new Date(Date.now() - VERIFY_FALLBACK_MS) } },
       orderBy: { createdAt: 'asc' },
       select: { reference: true },
       take: 200,
@@ -168,7 +168,7 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     const ended = await this.prisma.$queryRaw<Array<{ reference: string }>>`
       SELECT reference FROM payment
        WHERE site_id = ${siteId}::uuid AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')
-         AND ticket_id IS NOT NULL
+         AND (ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider = 'MONNIFY'))
          AND (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
               OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int)))
        ORDER BY updated_at ASC

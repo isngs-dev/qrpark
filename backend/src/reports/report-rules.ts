@@ -260,6 +260,10 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   PASS_STICKER_PRINTED: ['plate', 'printCount'],
   PASS_CANCELLED: ['plate', 'reason'],
   PASS_VISIT_CLOSED: ['reason'],
+  // PASS-2: never the link's token (only its hash is stored, and not shown).
+  PASS_LINK_SENT: ['plate', 'periodSeq', 'amountKobo', 'expiresAt', 'replaced'],
+  PASS_LINK_REVOKED: ['plate', 'periodSeq', 'reason', 'note'],
+  PASS_ONLINE_PAID: ['plate', 'periodSeq', 'amountKobo', 'method', 'reference', 'startDate', 'endDate'],
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_FIELDS);

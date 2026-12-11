@@ -198,6 +198,36 @@ export async function openRenewal(_p: ActionState, form: FormData): Promise<Acti
   return { saved: `Renewal for ${monthsLabel(Number(months))} at ${naira(amountKobo)} is waiting for payment. Its dates are set when it is paid.` };
 }
 
+/**
+ * PASS-2: "Send payment link" (or "Send a new link", which replaces the live
+ * one). The backend makes the link, emails it, and answers what the mail
+ * service said; the token is never in its answer.
+ */
+export async function sendPayLink(_p: ActionState, form: FormData): Promise<ActionState> {
+  const passId = text(form, 'passId');
+  const periodId = text(form, 'periodId');
+  if (!isId(passId) || !isId(periodId)) return { error: 'Unknown pass.' };
+  const result = await api<{ pass: PassView; email: { status: 'ACCEPTED' | 'FAILED'; message: string } }>(
+    `/admin/passes/${passId}/periods/${periodId}/link`,
+    { method: 'POST' },
+  );
+  if (!result.ok) return { error: result.message };
+  refresh(passId);
+  return result.data.email.status === 'ACCEPTED' ? { saved: 'Payment link emailed. It works for 24 hours.' } : { error: result.data.email.message };
+}
+
+/** PASS-2: "Revoke link": the live link (an expired one too) stops at once. Audited, with the optional note. */
+export async function revokePayLink(_p: ActionState, form: FormData): Promise<ActionState> {
+  const passId = text(form, 'passId');
+  const periodId = text(form, 'periodId');
+  if (!isId(passId) || !isId(periodId)) return { error: 'Unknown pass.' };
+  const note = text(form, 'note');
+  const result = await api(`/admin/passes/${passId}/periods/${periodId}/link/revoke`, { method: 'POST', body: note ? { note } : {} });
+  if (!result.ok) return { error: result.message };
+  refresh(passId);
+  return { saved: 'Link revoked: it no longer opens anything. The amount can be changed if no payment was ever started.' };
+}
+
 export async function cancelPass(_p: ActionState, form: FormData): Promise<ActionState> {
   const passId = text(form, 'passId');
   if (!isId(passId)) return { error: 'Unknown pass.' };

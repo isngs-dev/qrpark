@@ -63,8 +63,11 @@ nothing printable, until its payment is confirmed.
    and every view is logged. Without it the pass cannot be created.
 3. The admin types the AMOUNT. There is no price list. A positive whole number
    of kobo, at or above the minimum-amount setting when it is on (off by
-   default). Frozen once a payment link or a cash confirmation exists for the
-   period, logged with the admin's name.
+   default). Logged with the admin's name. The amount and duration are frozen
+   while a payment link for the period is live (an expired one too, until it
+   is revoked), or once any payment exists for it (cash included). To fix a
+   wrong amount: revoke the link, change the amount, send a new link; a
+   renewal is fixed the same way, without cancelling the pass.
 4. The pass is saved UNPAID. It has no QR yet and cannot be used.
 
 ### Payment
@@ -72,11 +75,16 @@ nothing printable, until its payment is confirmed.
 Three ways, chosen by the admin in the portal:
 
 1. Card link (PASS-2): the customer gets an email with OUR payment link, valid
-   24 hours. Opening it gives ONE Monnify checkout (card and bank transfer),
+   24 hours, for one period (each renewal gets its own link). Opening it shows
+   the first name, the surname's initial, the plate masked and the amount;
+   only its Pay button opens ONE Monnify checkout (card and bank transfer),
    whatever gateway the booth uses. A new checkout is made only after Monnify
    confirms the earlier one is unpaid and past its late-check window. If the 24
-   hours pass unpaid, the admin presses Regenerate link; the old link stops
-   working (no double charge).
+   hours pass unpaid, or the email did not go, the admin presses "Send a new
+   link"; the old link stops working (no double charge). "Revoke link" stops
+   it without a new one. The pass page shows the link, its email (accepted,
+   refused, or "not sent" when there was no answer within 2 minutes) and how
+   often it was opened (a hint only: mail scanners open links too).
 2. Bank transfer: through the gateway (Monnify), same link, same exact-amount
    rule. A wrong or part payment is never PAID.
 3. Cash: the admin takes the cash and confirms once in the portal that it was
@@ -184,7 +192,9 @@ As built (PASS-3, 2026-12-09):
 
 ## Still to be decided
 
-- Email service for links, receipts and reminders (blocks PASS-2).
+- Email: SendGrid from passes@gsds.com.ng (decided 2026-12-11); the domain's
+  authentication and DNS and the account holder are PASS-2b. PASS-2a runs
+  with email off.
 - The data available for importing existing pass users.
 - Retention of pass personal data and receipt images; the NDPA privacy notice.
 - WhatsApp reminders: business account and approved templates; email first.

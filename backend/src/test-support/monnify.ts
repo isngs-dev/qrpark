@@ -10,7 +10,7 @@ import type { GatewayInitResult, GatewayVerifyResult } from '../gateways/payment
  */
 
 export interface FakeMonnify {
-  initCalls: Array<{ reference: string; amountKobo: number }>;
+  initCalls: Array<{ reference: string; amountKobo: number; description?: string }>;
   verifyCalls: string[];
   onInitialize: (request: { reference: string; amountKobo: number }) => GatewayInitResult;
   /** Per-reference verify answers. Default: PENDING. */
@@ -59,7 +59,8 @@ export function installFakeMonnify(app: INestApplication): FakeMonnify {
   };
   gateway.isConfigured = () => fake.configured;
   gateway.initialize = async (request) => {
-    fake.initCalls.push({ reference: request.reference, amountKobo: request.amountKobo });
+    // PASS-2: the description only when given (a ticket's checkout records exactly what it did before).
+    fake.initCalls.push({ reference: request.reference, amountKobo: request.amountKobo, ...(request.description !== undefined ? { description: request.description } : {}) });
     return fake.onInitialize(request);
   };
   gateway.verify = async (reference) => {

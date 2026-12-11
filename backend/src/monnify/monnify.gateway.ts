@@ -115,7 +115,7 @@ export class MonnifyGateway implements CardGateway {
    * and phone number are never requested. Monnify must echo exactly that set
    * (any order), or the checkout is refused and nothing is opened.
    */
-  async initialize(request: { reference: string; amountKobo: number; email: string }): Promise<GatewayInitResult> {
+  async initialize(request: { reference: string; amountKobo: number; email: string; description?: string }): Promise<GatewayInitResult> {
     const refused = (message: string): GatewayInitResult => {
       this.logger.error(`Monnify refused to initialize ${request.reference}: ${message}`);
       return { outcome: 'refused', checkoutUrl: null, accessCode: null, gatewayReference: null, message };
@@ -131,7 +131,8 @@ export class MonnifyGateway implements CardGateway {
     const rest = JSON.stringify({
       customerEmail: request.email,
       paymentReference: request.reference,
-      paymentDescription: 'Parking ticket',
+      // PASS-2: 'Parking pass' for a pass link's checkout; tickets unchanged.
+      paymentDescription: request.description ?? 'Parking ticket',
       currencyCode: 'NGN',
       contractCode: this.contractCode ?? '',
       redirectUrl: this.redirectUrl ?? '',

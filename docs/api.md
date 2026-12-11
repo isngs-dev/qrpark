@@ -100,6 +100,11 @@ is added without being listed there.
 | `POST /admin/passes/:id/periods/:periodId/cash` | | yes | | | |
 | `POST /admin/passes/:id/cancel` | | yes | | | |
 | `POST /admin/passes/:id/sticker` | | yes | | | |
+| `POST /admin/passes/:id/periods/:periodId/link` | | yes | | | |
+| `POST /admin/passes/:id/periods/:periodId/link/revoke` | | yes | | | |
+| `GET /pay`, `GET /pay.js`, `GET /pay.css` | yes | | | | |
+| `POST /pass-pay/view` | yes | | | | |
+| `POST /pass-pay/checkout` | yes | | | | |
 | `GET /admin/pass-visits` | | yes | | | |
 | `POST /admin/pass-visits/:id/close` | | yes | | | |
 
@@ -713,6 +718,9 @@ these is trusted. For one of OUR PENDING Monnify payments (a `QRP_` reference)
 a verify is asked for, at most once per minute per reference; for anything
 else nothing happens. The page is the same static page for every request
 ("Hand the device back to the booth operator..."), `Cache-Control: no-store`.
+PASS-2: for a pass link's payment the page says instead "Your payment is
+being confirmed. Collect your sticker at the market office."; it shows
+nothing about the pass, and the verify is the same.
 At most 30 requests per minute per address: then **429** with the same page.
 
 ### `POST /monnify/webhook` (signed) → 200
@@ -835,7 +843,8 @@ A pass view (no token, no receipt bytes):
   "customerCategory": { "id", "code": "REGULAR", "name": "Regular user" }, "allowedMonths": [1, 3, 6, 12],
   "hasReceipt": false, "state": "UNPAID", "today": "2026-12-09", "validUntil": null,
   "sticker": null,
-  "awaitingPayment": { "periodId": "uuid", "seq": 1, "months": 1, "amountKobo": 1500000, "amountFrozen": false },
+  "awaitingPayment": { "periodId": "uuid", "seq": 1, "months": 1, "amountKobo": 1500000, "amountFrozen": false,
+                       "linkLive": false, "paymentPending": false },
   "periods": [ { "id", "seq": 1, "months": 1, "amountKobo": 1500000, "status": "UNPAID", "startDate": null, "endDate": null,
                  "createdAt", "createdBy": "Admin", "paid": null } ],
   "createdAt", "createdBy": "Admin", "cancelled": null, "canCancel": true }
@@ -847,21 +856,41 @@ A pass view (no token, no receipt bytes):
 - `sticker`: `null` until the first payment (no QR); then
   `{ "printed": false, "printCount": 0, "firstPrintedAt": null }`.
 - `awaitingPayment`: the period waiting for payment (the first, or a
-  renewal), or `null`. `amountFrozen`: a payment exists for it.
+  renewal), or `null`. `amountFrozen` (PASS-2): a payment of any status
+  exists for it, or a payment link for it is not revoked and not used (an
+  expired one included). `linkLive`: such a link exists. `paymentPending`:
+  an online payment for it is PENDING.
 - `periods[].paid`: `{ "method": "CASH", "paidAt", "by": "Admin" }` once PAID.
 - `cancelled`: `{ "at", "by", "reason" }`. `canCancel`: no paid period and
   no SUCCESS or PENDING payment.
 
-#### `GET /admin/passes?state=all|unpaid|sticker|active|expiring|expired|cancelled&q=...` → 200
+#### `GET /admin/passes?state=all|unpaid|link|sticker|active|expiring|expired|cancelled&q=...` → 200
 
-Newest first, at most 1000; the views without `periods`. `sticker`: paid,
+Newest first, at most 1000; the views without `periods`. `link` (PASS-2):
+unpaid, with a payment link not revoked and not used. `sticker`: paid,
 sticker not printed yet. `expiring`: active, valid until within 7 days. `q`
 matches the plate typed any way ("abc-123" finds "ABC 123"), the name, or
 the phone (4+ digits).
 
 #### `GET /admin/passes/:id` → 200
 
-The view. **404** for an unknown or malformed id.
+The view. **404** for an unknown or malformed id. PASS-2: it also has
+`payLink`, the latest link of the period waiting for payment, or `null`
+(never the token: only its hash is stored):
+
+```json
+{ "state": "LIVE", "createdAt", "createdBy": "Admin", "expiresAt", "openCount": 2, "firstOpenedAt",
+  "usedAt": null, "revokedAt": null, "revokedBy": null, "revokedReason": null,
+  "email": { "status": "ACCEPTED", "at", "error": null } }
+```
+
+`state`: `LIVE`, `EXPIRED` (not revoked: it still freezes the amount),
+`REVOKED` (`revokedReason` `ADMIN`, `REPLACED`, `EMAIL_FAILED` or
+`CANCELLED`), `USED` (the period was paid). `openCount` is a hint only: mail
+scanners open links too. `email.status`: `SENDING`, `ACCEPTED`, `FAILED`, or
+`NOT_SENT` (still SENDING 2 minutes after it was made, on the database
+clock: the server may have stopped before sending; the link stays usable
+until the admin revokes it or sends a new one).
 
 #### `POST /admin/passes` → 201
 
@@ -892,8 +921,10 @@ already waiting, or the pass is cancelled. Audited `PASS_RENEWAL_OPENED` and
 #### `PATCH /admin/passes/:id/periods/:periodId` → 200
 
 `{ "amountKobo": 1200000 }`: change the amount of the period waiting for
-payment. **409** once any payment exists for it ("frozen"; the database
-refuses it too). Audited `PASS_AMOUNT_SET` `{ plate, periodSeq, amountKobo: { from, to } }`.
+payment. **409** once any payment of any status exists for it, or while a
+payment link for it is not revoked and not used, an expired one included
+("frozen"; the database refuses both too). A revoked link alone does not
+freeze it. Audited `PASS_AMOUNT_SET` `{ plate, periodSeq, amountKobo: { from, to } }`.
 
 #### `POST /admin/passes/:id/periods/:periodId/cash` → 201 (new) or 200 (repeat of the same key)
 
@@ -930,13 +961,106 @@ cancelled. Each call is one print: the print count goes up.
 ```
 
 A reprint or a renewal gives the SAME token. Audited `PASS_STICKER_PRINTED`
-`{ plate, printCount }` (never the token).
+`{ plate, printCount }` (never the token); the portal labels it "QR issued
+for printing" (the server cannot know whether it printed).
+
+#### `POST /admin/passes/:id/periods/:periodId/link` → 201 (PASS-2)
+
+"Send payment link" (or "Send a new link"). No body. In one transaction:
+any live link of the period is revoked (`REPLACED`), a new link is saved
+(its token's SHA-256 only; the database sets `created_at` and `expires_at`,
+24 hours later) with an email row `SENDING`, audited `PASS_LINK_SENT`
+`{ plate, periodSeq, amountKobo, expiresAt, replaced }`. Then, after the commit, the
+email goes to the holder: one try and one retry. Accepted: the email row
+becomes `ACCEPTED`. Refused: the email row becomes `FAILED` and the link is
+revoked (`EMAIL_FAILED`, audited `PASS_LINK_REVOKED`) at once, since nobody
+has it.
+
+Response `{ "pass": { view }, "email": { "status": "ACCEPTED" | "FAILED", "message" } }`.
+**409**: email off on this server (`MAIL_DELIVERY=off`, the default: nothing
+is saved), the pass is cancelled or has no email, the period is not unpaid,
+the amount is below what Monnify takes, or an online payment for it is in
+progress. **404**: unknown pass or period.
+
+The email (plain text and HTML): from the market's name at
+`MAIL_FROM_ADDRESS`, subject "Your parking pass payment link — <market>",
+"Hello <first name>", the amount, the duration, the masked plate, and the
+link `PASS_PAY_URL#<token>`. Never the QR, the phone or "E-Parking".
+
+#### `POST /admin/passes/:id/periods/:periodId/link/revoke` → 200 (PASS-2)
+
+`{ "note": "wrong amount" }` (optional, at most 200 characters). The
+period's link that is not revoked and not used (an expired one included)
+stops at once. Audited `PASS_LINK_REVOKED` `{ plate, periodSeq, reason:
+"ADMIN", note }`. **409** if there is none. Returns the view.
+
+## Pass payment page (PASS-2, public)
+
+The holder's link is `PASS_PAY_URL#<token>`: the token travels in the `#`
+fragment, which browsers never send to a server. The page's script reads it,
+removes it from the address bar, and POSTs it.
+
+Every answer below has `Cache-Control: no-store`, `Referrer-Policy:
+no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and
+the CSP `default-src 'none'; script-src 'self'; style-src 'self'; connect-src
+'self'; img-src 'self'; form-action 'none'; frame-ancestors 'none';
+base-uri 'none'`: nothing from any other origin.
+
+### `GET /pay`, `GET /pay.js`, `GET /pay.css` → 200
+
+The static page, its script and its style. The page fills itself with
+`textContent` only.
+
+### `POST /pass-pay/view` → 200
+
+`{ "token": "43 base64url characters" }`. Read-only for the payment: it never
+opens a checkout and never writes a payment (mail scanners may call it). It
+writes only the open hint (`open_count`, `first_opened_at`) of a live link.
+
+```json
+{ "state": "LIVE", "brandLine": "Garki Market Parking", "firstName": "Ada", "surnameInitial": "O",
+  "plateMasked": "ABC••••Y", "vehicleType": "Car", "customerCategory": "Regular user",
+  "months": 1, "amountKobo": 1500000 }
+```
+
+Exactly these keys when `LIVE`; otherwise only `{ "state" }`: `PAID` (the
+period is paid or the link used), `EXPIRED`, or `INVALID` (unknown,
+malformed, missing, replaced, revoked, or the pass cancelled: one answer,
+byte for byte). At most 20 calls a minute per address, then **429**.
+
+### `POST /pass-pay/checkout` → 200
+
+`{ "token" }`: the Pay button, the only call that may open a Monnify
+checkout. Answers `{ "state": "CHECKOUT", "checkoutUrl" }`, `{ "state":
+"WAIT" }` (a checkout is being opened, or an earlier one may still be paid:
+try again in a few minutes), `{ "state": "UNAVAILABLE" }` (Monnify is not
+configured or refused), or the view's other states. Under a lock per period:
+
+- a PENDING payment of the period younger than 40 minutes: the SAME
+  checkout, Monnify not asked again;
+- an older one: Monnify is asked (verify) first; it settles it or abandons
+  it after 45 minutes;
+- a new checkout only when no payment of the period is PENDING and none
+  ended within 45 minutes of its creation (Monnify's late-check window);
+- the payment: `ONLINE`, `MONNIFY` (whatever `PAYMENT_PROVIDER` says), the
+  period's amount, the link's sender as its operator, `pass_pay_link_id`
+  set; Monnify gets the anonymous customer address and "Parking pass".
+
+At most 6 calls a minute per address, then **429**.
 
 ### Pass payments in the rest of the system (PASS-1)
 
 - Pass payments are Monnify (PASS-2) or an admin's cash, never the booth's.
-  Until PASS-2, ticket settlement, the sweep, the delayed check and the late
-  check leave them alone (tested).
+  PASS-2: Monnify's verify answer for a pass payment is judged by the same
+  check as a ticket's (PAID, our reference, exact amount, NGN, a method we
+  offered; never from a webhook body); the delayed checks, the late check and
+  the sweep cover pass payments too, always with Monnify. Paid: the period
+  PAID (dates by the database, the QR on the first payment, the link used),
+  audited `PASS_ONLINE_PAID`
+  `{ plate, periodSeq, amountKobo, method, reference, startDate, endDate }`. For
+  a period already paid (by cash meanwhile): `DUPLICATE`, an error log naming
+  the refund in the Monnify dashboard. For a cancelled pass: the attention
+  list (`PASS_CANCELLED`).
 - `GET /admin/payments/attention` lists pass payments too: `ticketNumber` and
   `booth` are `null`, and `pass` is `{ "id", "plate", "holderName", "periodSeq" }`
   (`null` for a ticket payment).
@@ -1413,6 +1537,9 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `PASS_STICKER_PRINTED` | plate, printCount (**never** the QR token) |
 | `PASS_CANCELLED` | plate, reason |
 | `PASS_VISIT_CLOSED` | reason (PASS-3; the target is the visit) |
+| `PASS_LINK_SENT` | plate, periodSeq, amountKobo, expiresAt, replaced (PASS-2; **never** the link's token or its hash) |
+| `PASS_LINK_REVOKED` | plate, periodSeq, reason (`ADMIN`, `EMAIL_FAILED` or `CANCELLED`), note |
+| `PASS_ONLINE_PAID` | plate, periodSeq, amountKobo, method, reference, startDate, endDate |
 
 CSV columns: `Time (Lagos), Action, By, Details` (the allowed fields as
 `field: value; field: from -> to`).

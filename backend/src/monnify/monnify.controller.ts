@@ -9,6 +9,7 @@ import { isValidMonnifySignature } from './monnify.signature';
 import { SettlementService } from '../payments/settlement.service';
 import { nairaToKobo } from './money';
 import { PublicThrottle } from './public-throttle';
+import { PASS_RETURN_PAGE } from '../passes/pass-pay-page';
 
 /**
  * PAY-2: Monnify's two public routes. Written new; the webhook follows
@@ -58,17 +59,20 @@ export class MonnifyController {
       response.status(429).type('html').send(RETURN_PAGE);
       return;
     }
+    let page = RETURN_PAGE;
     if (typeof reference === 'string' && OUR_REFERENCE.test(reference)) {
       const siteId = await this.site.getId();
       const payment = await this.prisma.payment.findFirst({
-        where: { siteId, reference, provider: 'MONNIFY', status: 'PENDING' },
-        select: { reference: true },
+        where: { siteId, reference, provider: 'MONNIFY' },
+        select: { reference: true, status: true, passPeriodId: true },
       });
-      if (payment && (await this.throttle.firstVerify(payment.reference))) {
+      // PASS-2: the holder of a pass link sees the pass page (no booth to go back to).
+      if (payment?.passPeriodId) page = PASS_RETURN_PAGE;
+      if (payment?.status === 'PENDING' && (await this.throttle.firstVerify(payment.reference))) {
         await this.jobs.verifySoon(payment.reference);
       }
     }
-    response.status(200).type('html').send(RETURN_PAGE);
+    response.status(200).type('html').send(page);
   }
 
   /**

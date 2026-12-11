@@ -13,9 +13,10 @@ import { SiteService } from '../site.service';
 import { AuditService, changes } from '../audit/audit.service';
 import { assertCode, cleanName } from '../config/config-rules';
 import { isUniqueViolation } from '../tickets/ticket-issuer';
-import { newPaymentReference, newToken } from '../tickets/ticket-codes';
-import { ATTENTION_TEXT } from '../monnify/verdicts';
+import { newPaymentReference } from '../tickets/ticket-codes';
 import { ReceiptStore } from './receipt-store';
+import { markPassPeriodPaid } from './pass-paid';
+import { EMAIL_ANSWER_MINUTES } from './pass-links';
 import {
   RECEIPT_MAX_BYTES,
   assertPassAmount,
@@ -61,7 +62,7 @@ const LIST_LIMIT = 1000;
 /** "Expiring" in the list: valid until within this many days. */
 const EXPIRING_DAYS = 7;
 
-export type PassListFilter = 'all' | 'unpaid' | 'sticker' | 'active' | 'expiring' | 'expired' | 'cancelled';
+export type PassListFilter = 'all' | 'unpaid' | 'link' | 'sticker' | 'active' | 'expiring' | 'expired' | 'cancelled';
 
 type Tx = Prisma.TransactionClient;
 
@@ -95,6 +96,8 @@ const PASS_FULL = {
         select: { id: true, method: true, reference: true, paidAt: true, operator: { select: { name: true, deletedAt: true } } },
       },
       payments: { select: { id: true, status: true } },
+      // PASS-2: a live link (not revoked, not used; an expired one included) freezes the amount.
+      payLinks: { where: { revokedAt: null, usedAt: null }, select: { id: true } },
     },
   },
   tokens: { where: { revokedAt: null }, select: { printCount: true, firstPrintedAt: true } },
@@ -288,8 +291,10 @@ export class PassesService {
             seq: unpaid.seq,
             months: unpaid.months,
             amountKobo: unpaid.amountKobo,
-            // The amount may still change only while no payment exists for the period.
-            amountFrozen: unpaid.payments.length > 0,
+            // PASS-2 (Q2): frozen while a link is live (expired included, until revoked) or once any payment exists.
+            amountFrozen: unpaid.payments.length > 0 || unpaid.payLinks.length > 0,
+            linkLive: unpaid.payLinks.length > 0,
+            paymentPending: unpaid.payments.some((x) => x.status === 'PENDING'),
           }
         : null,
       periods: p.periods.map((x) => ({
@@ -338,6 +343,8 @@ export class PassesService {
       switch (filter) {
         case 'unpaid':
           return v.state === 'UNPAID';
+        case 'link':
+          return v.state !== 'CANCELLED' && v.awaitingPayment !== null && v.awaitingPayment.linkLive;
         case 'sticker':
           return (v.state === 'ACTIVE' || v.state === 'EXPIRED') && v.sticker !== null && !v.sticker.printed;
         case 'active':
@@ -360,7 +367,56 @@ export class PassesService {
     if (!UUID.test(id)) throw new NotFoundException('Unknown pass');
     const row = await this.prisma.pass.findFirst({ where: { id, siteId }, select: PASS_FULL });
     if (!row) throw new NotFoundException('Unknown pass');
-    return this.view(row, await this.today());
+    const v = this.view(row, await this.today());
+    return { ...v, payLink: v.awaitingPayment ? await this.payLink(v.awaitingPayment.periodId) : null };
+  }
+
+  /**
+   * PASS-2: the latest payment link of the period waiting for payment, and its
+   * email, as the pass page shows them. Never the token (only its hash is
+   * stored). An email still SENDING with no answer from the mail service
+   * after EMAIL_ANSWER_MINUTES (database clock) is shown NOT_SENT: the process
+   * may have stopped between saving the link and sending it. That link stays
+   * live (the admin revokes it or sends a new one); see docs/pass-flow.md.
+   */
+  private async payLink(periodId: string) {
+    const [l] = await this.prisma.$queryRaw<
+      Array<{
+        id: string; created_at: Date; expires_at: Date; expired: boolean; open_count: number; first_opened_at: Date | null;
+        used_at: Date | null; revoked_at: Date | null; revoked_reason: string | null;
+        created_by: string; created_by_deleted: Date | null; revoked_by: string | null; revoked_by_deleted: Date | null;
+        e_status: string | null; e_at: Date | null; e_error: string | null; e_stale: boolean | null;
+      }>
+    >`
+      SELECT l.id::text, l.created_at, l.expires_at, (now() >= l.expires_at) AS expired, l.open_count, l.first_opened_at,
+             l.used_at, l.revoked_at, l.revoked_reason::text AS revoked_reason,
+             cu.name AS created_by, cu.deleted_at AS created_by_deleted, ru.name AS revoked_by, ru.deleted_at AS revoked_by_deleted,
+             e.status::text AS e_status, e.updated_at AS e_at, e.error_category AS e_error,
+             (e.created_at < now() - make_interval(mins => ${EMAIL_ANSWER_MINUTES}::int)) AS e_stale
+        FROM pass_pay_link l
+        JOIN app_user cu ON cu.id = l.created_by
+        LEFT JOIN app_user ru ON ru.id = l.revoked_by
+        LEFT JOIN LATERAL (SELECT * FROM email_message m WHERE m.pass_pay_link_id = l.id ORDER BY m.created_at DESC LIMIT 1) e ON true
+       WHERE l.pass_period_id = ${periodId}::uuid
+       ORDER BY l.created_at DESC
+       LIMIT 1`;
+    if (!l) return null;
+    const state = l.used_at ? 'USED' : l.revoked_at ? 'REVOKED' : l.expired ? 'EXPIRED' : 'LIVE';
+    const emailStatus = l.e_status === 'SENDING' && l.e_stale ? 'NOT_SENT' : l.e_status;
+    return {
+      state,
+      createdAt: l.created_at,
+      createdBy: who({ name: l.created_by, deletedAt: l.created_by_deleted }),
+      expiresAt: l.expires_at,
+      // A hint only: mail scanners may open a link too.
+      openCount: l.open_count,
+      firstOpenedAt: l.first_opened_at,
+      usedAt: l.used_at,
+      revokedAt: l.revoked_at,
+      revokedBy: l.revoked_by ? who({ name: l.revoked_by, deletedAt: l.revoked_by_deleted }) : null,
+      revokedReason: l.revoked_reason,
+      email: emailStatus ? { status: emailStatus, at: l.e_at, error: l.e_error } : null,
+    };
   }
 
   /**
@@ -515,7 +571,12 @@ export class PassesService {
     return this.get(passId);
   }
 
-  /** Change the amount of a period waiting for payment. Frozen (409) once any payment exists for it. */
+  /**
+   * Change the amount of a period waiting for payment. Frozen (409) once any
+   * payment exists for it, and while a payment link is live (PASS-2, Q2: an
+   * expired link too, until it is revoked). The database refuses it as well
+   * (pass_period_guard).
+   */
   async setAmount(passId: string, periodId: string, amountKoboInput: number, actorId: string) {
     const siteId = await this.site.getId();
     if (!UUID.test(periodId)) throw new NotFoundException('Unknown period');
@@ -525,11 +586,20 @@ export class PassesService {
       const amountKobo = assertPassAmount(amountKoboInput, await this.minAmount(tx, siteId));
       const period = await tx.passPeriod.findFirst({
         where: { id: periodId, passId },
-        select: { seq: true, status: true, amountKobo: true, _count: { select: { payments: true } } },
+        select: {
+          seq: true,
+          status: true,
+          amountKobo: true,
+          _count: { select: { payments: true } },
+          payLinks: { where: { revokedAt: null }, select: { id: true } },
+        },
       });
       if (!period) throw new NotFoundException('Unknown period');
       if (period.status !== 'UNPAID' || period._count.payments > 0) {
         throw new ConflictException('The amount is frozen: a payment exists for this period');
+      }
+      if (period.payLinks.length > 0) {
+        throw new ConflictException('The amount is frozen while a payment link is live: revoke the link first, then change the amount and send a new link');
       }
       if (period.amountKobo === amountKobo) throw new BadRequestException('Nothing to change');
       await tx.passPeriod.update({ where: { id: periodId }, data: { amountKobo } });
@@ -600,7 +670,7 @@ export class PassesService {
             },
             select: { id: true },
           });
-          const paid = await this.markPeriodPaid(tx, siteId, passId, periodId, payment.id);
+          const paid = await markPassPeriodPaid(tx, siteId, passId, periodId, payment.id);
           await this.audit.record({
             client: tx,
             actorId,
@@ -618,67 +688,6 @@ export class PassesService {
       throw new ConflictException('This period is already paid');
     }
     return { created, pass: await this.get(passId) };
-  }
-
-  /**
-   * The period becomes PAID through [paymentId] (a SUCCESS payment of its own;
-   * the database checks it and SETS THE DATES). The pass's first payment also
-   * issues its QR: 32 random bytes, never a ticket's.
-   */
-  private async markPeriodPaid(tx: Tx, siteId: string, passId: string, periodId: string, paymentId: string) {
-    const paid = await tx.passPeriod.update({
-      where: { id: periodId },
-      data: { status: 'PAID', paidPaymentId: paymentId },
-      select: { startDate: true, endDate: true },
-    });
-    const live = await tx.passToken.findFirst({ where: { passId, revokedAt: null }, select: { id: true } });
-    if (!live) {
-      let token = newToken();
-      // A ticket token and a pass token never coincide (2^256 makes it theoretical; this makes it certain).
-      while (await tx.ticket.findFirst({ where: { token }, select: { id: true } })) token = newToken();
-      await tx.passToken.create({ data: { passId, siteId, token, reason: 'FIRST_PAYMENT' } });
-    }
-    return { startDate: isoDay(paid.startDate), endDate: isoDay(paid.endDate) };
-  }
-
-  /**
-   * PASS-2 calls this with a Monnify verify answer already judged PAID (our
-   * reference, exact amount, NGN, a method we offered). Not wired to any
-   * gateway in PASS-1 (the sweep and the late check ignore pass payments).
-   *
-   * A payment confirmed for a pass CANCELLED meanwhile is never PAID and never
-   * lost: it goes to the attention list (PASS_CANCELLED), the money recorded.
-   */
-  async settleOnlinePaid(paymentId: string, method: 'CARD' | 'TRANSFER'): Promise<'settled' | 'already' | 'attention'> {
-    const siteId = await this.site.getId();
-    return this.prisma.$transaction(async (tx) => {
-      const found = await tx.payment.findFirst({
-        where: { id: paymentId, siteId, provider: 'MONNIFY', passPeriodId: { not: null } },
-        select: { passPeriod: { select: { id: true, passId: true } } },
-      });
-      if (!found || !found.passPeriod) throw new NotFoundException('Unknown pass payment');
-      const { id: periodId, passId } = found.passPeriod;
-      const pass = await this.lockPass(tx, siteId, passId);
-      const [payment] = await tx.$queryRaw<Array<{ status: string; reference: string; amount_kobo: number; attention_reason: string | null; db_now: Date }>>`
-        SELECT status::text AS status, reference, amount_kobo, attention_reason::text AS attention_reason, now() AS db_now
-          FROM payment WHERE id = ${paymentId}::uuid FOR UPDATE`;
-      if (payment.status === 'SUCCESS' || payment.status === 'DUPLICATE') return 'already';
-      if (pass.cancelled) {
-        if (payment.attention_reason === null) {
-          await tx.payment.update({
-            where: { id: paymentId },
-            data: { attentionReason: 'PASS_CANCELLED', attentionAt: payment.db_now, attentionAmountPaidKobo: payment.amount_kobo },
-          });
-          this.logger.error(`ATTENTION_PASS_CANCELLED for ${payment.reference}: ${ATTENTION_TEXT.PASS_CANCELLED}`);
-        }
-        return 'attention';
-      }
-      await tx.payment.update({ where: { id: paymentId }, data: { status: 'SUCCESS', method, paidAt: payment.db_now } });
-      await this.markPeriodPaid(tx, siteId, passId, periodId, paymentId);
-      // The pass id, never the plate or the holder: server logs carry no personal data.
-      this.logger.log(`Pass payment ${payment.reference} SUCCESS (${method}); pass ${passId} period PAID`);
-      return 'settled';
-    });
   }
 
   /**
@@ -704,6 +713,22 @@ export class PassesService {
       }
       const [{ db_now }] = await tx.$queryRaw<Array<{ db_now: Date }>>`SELECT now() AS db_now`;
       await tx.pass.update({ where: { id: passId }, data: { cancelledAt: db_now, cancelledById: actorId, cancelReason: reason } });
+      // PASS-2: a live payment link of the pass stops with it.
+      const stopped = await tx.$queryRaw<Array<{ id: string }>>`
+        UPDATE pass_pay_link l SET revoked_at = now(), revoked_by = ${actorId}::uuid, revoked_reason = 'CANCELLED'
+          FROM pass_period p
+         WHERE l.pass_period_id = p.id AND p.pass_id = ${passId}::uuid AND l.revoked_at IS NULL AND l.used_at IS NULL
+        RETURNING l.id::text AS id`;
+      for (const link of stopped) {
+        await this.audit.record({
+          client: tx,
+          actorId,
+          action: 'PASS_LINK_REVOKED',
+          targetType: 'pass_pay_link',
+          targetId: link.id,
+          detail: { plate: pass.plate, reason: 'CANCELLED' },
+        });
+      }
       await this.audit.record({
         client: tx,
         actorId,
@@ -719,8 +744,9 @@ export class PassesService {
   /**
    * What the sticker print page needs, the QR token included. REFUSED (409)
    * for a pass never paid: no QR, nothing printable, until payment is
-   * confirmed. A reprint gives the SAME QR. Every print is audited (never
-   * the token).
+   * confirmed. A reprint gives the SAME QR. Every release of the QR for
+   * printing is audited (never the token), shown in the portal as "QR issued
+   * for printing": the browser cannot tell us whether it was printed.
    */
   async sticker(passId: string, actorId: string) {
     const siteId = await this.site.getId();

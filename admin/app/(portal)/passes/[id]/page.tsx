@@ -2,14 +2,14 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { lagosTime, naira } from '@/lib/config-types';
 import { getPass } from '@/lib/passes';
-import { PASS_STATE_LABELS, PASS_STATE_TONES, monthsLabel } from '@/lib/passes-types';
+import { EMAIL_STATUS_LABELS, LINK_REVOKE_LABELS, LINK_STATE_LABELS, PASS_STATE_LABELS, PASS_STATE_TONES, monthsLabel, type PassView } from '@/lib/passes-types';
 import { dayLabel, METHOD_LABELS } from '@/lib/reports-types';
 import { Refused } from '../../report-frame';
 import { Card } from '../../settings/form-bits';
 import { Pill, TableWrap, Td, Th, Tr } from '../../ui';
 import { flagLabel } from '@/lib/pass-visits-types';
 import { CloseVisitForm } from '../../pass-visits/close-visit-form';
-import { AmountForm, CancelForm, CashForm, RenewForm } from './pass-forms';
+import { AmountForm, CancelForm, CashForm, RenewForm, RevokeLinkForm, SendLinkForm } from './pass-forms';
 
 export const metadata = { title: 'Pass · QR Parking Admin' };
 
@@ -18,6 +18,8 @@ export const metadata = { title: 'Pass · QR Parking Admin' };
  * only), the receipt as an audited download, the periods, and the actions the
  * pass allows now: change the amount until a payment exists, confirm cash,
  * print the sticker once paid, renew, or cancel while nothing was ever paid.
+ * PASS-2: email the holder a payment link (Monnify: card or bank transfer),
+ * send a new one, or revoke it; the link's state and its email's answer.
  * The backend decides every one again; this page only offers them.
  */
 export default async function PassPage({
@@ -95,7 +97,7 @@ export default async function PassPage({
                 {p.sticker.printed ? 'Reprint sticker' : 'Print sticker'}
               </Link>
               <span className="text-sm text-ink-soft">
-                {p.sticker.printed ? `Printed ${p.sticker.printCount} time${p.sticker.printCount === 1 ? '' : 's'}, first ${lagosTime(p.sticker.firstPrintedAt)}` : 'Paid: not printed yet.'}
+                {p.sticker.printed ? `QR issued for printing ${p.sticker.printCount} time${p.sticker.printCount === 1 ? '' : 's'}, first ${lagosTime(p.sticker.firstPrintedAt)}` : 'Paid: not printed yet.'}
               </span>
             </div>
           )}
@@ -129,12 +131,17 @@ export default async function PassPage({
           >
             <p className="mb-4 text-sm">
               {monthsLabel(waiting.months)} · <span className="font-mono font-semibold">{naira(waiting.amountKobo)}</span>
-              {waiting.amountFrozen ? <span className="ml-2 text-xs text-ink-soft">(fixed: a payment exists for it)</span> : null}
+              {waiting.amountFrozen ? (
+                <span className="ml-2 text-xs text-ink-soft">
+                  {waiting.linkLive && !waiting.paymentPending ? '(fixed while the payment link is live: revoke it to change the amount)' : '(fixed: a payment exists for it)'}
+                </span>
+              ) : null}
             </p>
             <div className="grid gap-5 md:grid-cols-2">
               <CashForm passId={p.id} periodId={waiting.periodId} amountLabel={naira(waiting.amountKobo)} idempotencyKey={cashKey} />
               {waiting.amountFrozen ? null : <AmountForm passId={p.id} periodId={waiting.periodId} />}
             </div>
+            <PayLinkPanel pass={p} />
           </Card>
         </div>
       ) : null}
@@ -231,5 +238,66 @@ export default async function PassPage({
         </div>
       ) : null}
     </>
+  );
+}
+
+/**
+ * PASS-2: the period's payment link. The holder pays on Monnify (card or bank
+ * transfer); the period becomes PAID only when Monnify confirms it to the
+ * backend. The token is never shown: only its hash is stored.
+ */
+function PayLinkPanel({ pass: p }: { pass: PassView }) {
+  const waiting = p.awaitingPayment!;
+  const link = p.payLink ?? null;
+  const live = link !== null && (link.state === 'LIVE' || link.state === 'EXPIRED') && waiting.linkLive;
+  return (
+    <div className="mt-5 border-t border-line pt-4" data-testid="pay-link">
+      <h3 className="mb-2 text-sm font-semibold">Payment link (card or bank transfer)</h3>
+      {link === null ? (
+        <p className="mb-3 text-sm text-ink-soft">No link sent yet.</p>
+      ) : (
+        <dl className="mb-3 grid grid-cols-[9rem_1fr] gap-y-1 text-sm">
+          <dt className="text-ink-soft">Link</dt>
+          <dd>
+            <Pill tone={link.state === 'LIVE' ? 'good' : link.state === 'USED' ? 'good' : 'pending'}>{LINK_STATE_LABELS[link.state]}</Pill>
+            {link.state === 'REVOKED' && link.revokedReason ? (
+              <span className="ml-2 text-ink-soft">
+                {lagosTime(link.revokedAt)}{link.revokedBy ? ` by ${link.revokedBy}` : ''}: {LINK_REVOKE_LABELS[link.revokedReason]}
+              </span>
+            ) : null}
+            {link.state === 'EXPIRED' ? <span className="ml-2 text-ink-soft">It still fixes the amount until you revoke it or send a new one.</span> : null}
+          </dd>
+          <dt className="text-ink-soft">Sent</dt>
+          <dd>{lagosTime(link.createdAt)} by {link.createdBy}</dd>
+          <dt className="text-ink-soft">Works until</dt>
+          <dd>{lagosTime(link.expiresAt)}</dd>
+          <dt className="text-ink-soft">Email</dt>
+          <dd>
+            {link.email ? (
+              <span className={link.email.status === 'FAILED' || link.email.status === 'NOT_SENT' ? 'font-medium text-bad' : ''}>
+                {EMAIL_STATUS_LABELS[link.email.status]}
+              </span>
+            ) : '—'}
+            {link.email?.status === 'NOT_SENT' && live ? (
+              <span className="ml-2 text-ink-soft">The holder may not have it. Revoke it, or send a new link.</span>
+            ) : null}
+          </dd>
+          <dt className="text-ink-soft">Opened</dt>
+          <dd>
+            {link.openCount === 0 ? 'not yet' : `${link.openCount} time${link.openCount === 1 ? '' : 's'}, first ${lagosTime(link.firstOpenedAt)}`}
+            <span className="ml-2 text-xs text-ink-soft">a hint only: email scanners may open links too</span>
+          </dd>
+        </dl>
+      )}
+      {waiting.paymentPending ? (
+        <p className="mb-3 text-sm text-pending">An online payment was started and is waiting for Monnify. Nothing can be sent or changed until it ends.</p>
+      ) : null}
+      <div className="grid gap-5 md:grid-cols-2">
+        {waiting.paymentPending ? null : (
+          <SendLinkForm passId={p.id} periodId={waiting.periodId} amountLabel={naira(waiting.amountKobo)} email={p.email ?? ''} replaces={live} />
+        )}
+        {live ? <RevokeLinkForm passId={p.id} periodId={waiting.periodId} /> : null}
+      </div>
+    </div>
   );
 }

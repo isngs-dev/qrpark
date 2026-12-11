@@ -291,7 +291,11 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   PASS_AMOUNT_SET: 'Pass amount set',
   PASS_RENEWAL_OPENED: 'Pass renewal opened',
   PASS_CASH_CONFIRMED: 'Pass cash confirmed',
-  PASS_STICKER_PRINTED: 'Pass sticker printed',
+  // PASS-2 (Q7): written when the QR leaves the server for printing; the browser cannot tell whether it printed.
+  PASS_STICKER_PRINTED: 'Pass sticker QR issued for printing',
   PASS_CANCELLED: 'Pass cancelled',
   PASS_VISIT_CLOSED: 'Pass visit closed by an admin',
+  PASS_LINK_SENT: 'Pass payment link sent',
+  PASS_LINK_REVOKED: 'Pass payment link revoked',
+  PASS_ONLINE_PAID: 'Pass paid online (confirmed by Monnify)',
 };

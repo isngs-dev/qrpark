@@ -51,7 +51,18 @@ export interface PassView {
   today: string;
   validUntil: string | null;
   sticker: { printed: boolean; printCount: number; firstPrintedAt: string | null } | null;
-  awaitingPayment: { periodId: string; seq: number; months: number; amountKobo: number; amountFrozen: boolean } | null;
+  awaitingPayment: {
+    periodId: string;
+    seq: number;
+    months: number;
+    amountKobo: number;
+    /** PASS-2 (Q2): frozen while a link is live (an expired one too, until revoked) or once any payment exists. */
+    amountFrozen: boolean;
+    linkLive: boolean;
+    paymentPending: boolean;
+  } | null;
+  /** PASS-2: the latest payment link of the period waiting for payment (only on the pass page's answer). */
+  payLink?: PayLink | null;
   periods: PassPeriod[];
   createdAt: string;
   createdBy: string;
@@ -62,6 +73,47 @@ export interface PassView {
   /** PASS-3: the latest 50 visits, newest first (only on the pass page's answer). */
   visits?: VisitRow[];
 }
+
+/**
+ * PASS-2: a payment link as the pass page shows it. Never the token: only its
+ * hash is stored, so the backend cannot give it back.
+ */
+export interface PayLink {
+  state: 'LIVE' | 'EXPIRED' | 'REVOKED' | 'USED';
+  createdAt: string;
+  createdBy: string;
+  expiresAt: string;
+  /** A hint only: mail scanners may open a link too. */
+  openCount: number;
+  firstOpenedAt: string | null;
+  usedAt: string | null;
+  revokedAt: string | null;
+  revokedBy: string | null;
+  revokedReason: 'ADMIN' | 'REPLACED' | 'EMAIL_FAILED' | 'CANCELLED' | null;
+  /** NOT_SENT: no answer from the mail service within 2 minutes (the backend may have stopped before sending). */
+  email: { status: 'SENDING' | 'ACCEPTED' | 'FAILED' | 'NOT_SENT'; at: string; error: string | null } | null;
+}
+
+export const LINK_STATE_LABELS: Record<PayLink['state'], string> = {
+  LIVE: 'Live',
+  EXPIRED: 'Expired',
+  REVOKED: 'Revoked',
+  USED: 'Used: paid',
+};
+
+export const LINK_REVOKE_LABELS: Record<NonNullable<PayLink['revokedReason']>, string> = {
+  ADMIN: 'revoked by an admin',
+  REPLACED: 'replaced by a new link',
+  EMAIL_FAILED: 'the email was not sent',
+  CANCELLED: 'the pass was cancelled',
+};
+
+export const EMAIL_STATUS_LABELS: Record<NonNullable<PayLink['email']>['status'], string> = {
+  SENDING: 'sending…',
+  ACCEPTED: 'accepted by the mail service',
+  FAILED: 'not sent: the mail service refused it',
+  NOT_SENT: 'not sent: no answer from the mail service',
+};
 
 /** A list row: the view without its periods. */
 export type PassRow = Omit<PassView, 'periods'>;
@@ -85,6 +137,7 @@ export interface Sticker {
 export const PASS_FILTERS = [
   { value: 'all', label: 'All' },
   { value: 'unpaid', label: 'Unpaid' },
+  { value: 'link', label: 'Link sent, unpaid' },
   { value: 'sticker', label: 'Paid, sticker not printed' },
   { value: 'active', label: 'Active' },
   { value: 'expiring', label: 'Expiring in 7 days' },

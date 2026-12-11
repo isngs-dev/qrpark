@@ -38,6 +38,10 @@ import { PassesService } from './passes/passes.service';
 import { PassVisitsController } from './passes/pass-visits.controller';
 import { PassVisitsService } from './passes/pass-visits.service';
 import { ReceiptStore } from './passes/receipt-store';
+import { PassLinksService } from './passes/pass-links.service';
+import { PassPayService } from './passes/pass-pay.service';
+import { PassPayController } from './passes/pass-pay.controller';
+import { MailService } from './mail/mail.service';
 
 @Module({
   imports: [ConfigModule.forRoot({ isGlobal: true }), CoreModule, AuthModule],
@@ -55,6 +59,7 @@ import { ReceiptStore } from './passes/receipt-store';
     ReportsController,
     PassesController,
     PassVisitsController,
+    PassPayController,
   ],
   providers: [
     ReportsService,
@@ -92,6 +97,9 @@ import { ReceiptStore } from './passes/receipt-store';
     ReceiptStore,
     PassesService,
     PassVisitsService,
+    PassLinksService,
+    PassPayService,
+    MailService,
     // Every endpoint is authenticated and role-checked unless it opts out
     // with @Public(). Enforced here, not in any client.
     { provide: APP_GUARD, useClass: AuthGuard },

@@ -70,6 +70,9 @@ const ROUTES: Record<string, Access> = {
   'PATCH /admin/passes/:id/periods/:periodId': ADMIN,
   'POST /admin/passes/:id/periods/:periodId/cash': ADMIN,
   'POST /admin/passes/:id/cancel': ADMIN,
+  // PASS-2: the payment link (send, send a new one, revoke), in the Admin Portal only.
+  'POST /admin/passes/:id/periods/:periodId/link': ADMIN,
+  'POST /admin/passes/:id/periods/:periodId/link/revoke': ADMIN,
   // PASS-3: pass visits, and the gates for the PASS-3 app.
   'GET /admin/pass-visits': ADMIN,
   'POST /admin/pass-visits/:id/close': ADMIN,
@@ -89,6 +92,12 @@ const ROUTES: Record<string, Access> = {
   // and its webhook (refused without a valid monnify-signature).
   'GET /monnify/return': 'PUBLIC',
   'POST /monnify/webhook': 'SIGNED',
+  // PASS-2: the public pay page (static) and its two calls; the token is the only credential.
+  'GET /pay': 'PUBLIC',
+  'GET /pay.js': 'PUBLIC',
+  'GET /pay.css': 'PUBLIC',
+  'POST /pass-pay/view': 'PUBLIC',
+  'POST /pass-pay/checkout': 'PUBLIC',
   'POST /tickets/validate': EXIT,
   'POST /tickets/check': OPERATORS,
   'POST /scans/entry': ENTRY,

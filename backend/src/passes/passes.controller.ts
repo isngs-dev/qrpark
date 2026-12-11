@@ -22,6 +22,7 @@ import { DEVICE_ID } from '../device-id';
 import { MAX_CANCEL_REASON } from './pass-rules';
 import { PassesService, type PassListFilter } from './passes.service';
 import { PassVisitsService } from './pass-visits.service';
+import { MAX_REVOKE_NOTE, PassLinksService } from './pass-links.service';
 
 /**
  * PASS-1: passes in the Admin Portal (docs/api.md, "Admin: passes"). ADMIN
@@ -47,7 +48,7 @@ class UpdateCustomerCategoryDto {
 }
 
 class ListQuery {
-  @IsOptional() @IsIn(['all', 'unpaid', 'sticker', 'active', 'expiring', 'expired', 'cancelled'])
+  @IsOptional() @IsIn(['all', 'unpaid', 'link', 'sticker', 'active', 'expiring', 'expired', 'cancelled'])
   state?: PassListFilter;
   @IsOptional() @IsString() @MaxLength(100) q?: string;
 }
@@ -79,6 +80,10 @@ class CashDto {
   idempotencyKey!: string;
 }
 
+class RevokeLinkDto {
+  @IsOptional() @IsString() @MaxLength(MAX_REVOKE_NOTE + 50) note?: string;
+}
+
 class CancelDto {
   @IsString() @MaxLength(MAX_CANCEL_REASON + 50) reason!: string;
 }
@@ -93,6 +98,7 @@ export class PassesController {
   constructor(
     private readonly passes: PassesService,
     private readonly visits: PassVisitsService,
+    private readonly links: PassLinksService,
   ) {}
 
   // ------------------------------------------------- customer categories
@@ -188,6 +194,25 @@ export class PassesController {
     const result = await this.passes.confirmCash(id, periodId, body.idempotencyKey, actor.id, portalDevice(device));
     if (!result.created) res.status(200);
     return result;
+  }
+
+  /**
+   * PASS-2: email the holder a payment link for this period (a live one is
+   * replaced). 201 with the pass and what the mail service said. The token is
+   * never in this answer: only the email carries it.
+   */
+  @Roles('ADMIN')
+  @Post('passes/:id/periods/:periodId/link')
+  sendLink(@Param('id') id: string, @Param('periodId') periodId: string, @CurrentActor() actor: Actor) {
+    return this.links.send(id, periodId, actor.id);
+  }
+
+  /** PASS-2: stop the period's live link at once (an expired one too), with an optional note. */
+  @Roles('ADMIN')
+  @Post('passes/:id/periods/:periodId/link/revoke')
+  @HttpCode(200)
+  revokeLink(@Param('id') id: string, @Param('periodId') periodId: string, @Body() body: RevokeLinkDto, @CurrentActor() actor: Actor) {
+    return this.links.revoke(id, periodId, actor.id, body.note);
   }
 
   @Roles('ADMIN')

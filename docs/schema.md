@@ -44,10 +44,13 @@ cash or card, exit requires PAID.
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
 | `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation; a pass leaving), `ENTRY` (0010, PASS-3: a pass scanned in) |
 | `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND`; 0010 (PASS-3): `PASS_IN`, `PASS_INSIDE`, `PASS_CANCELLED`, `NOT_A_PASS` (ENTRY), `PASS_OUT`, `PASS_OUT_FLAGGED` (EXIT), `PASS_OK` (CHECK), `PASS_EXPIRED` (ENTRY, CHECK), `PASS_NEEDS_NEW_APP` (EXIT, CHECK: an old app's endpoint was sent a pass) |
-| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED` |
+| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED`; 0011 (PASS-2): `PASS_LINK_SENT`, `PASS_LINK_REVOKED`, `PASS_ONLINE_PAID` |
 | `pass_period_status` | `UNPAID`, `PAID`, `IMPORTED` (0009, PASS-1; IMPORTED is PASS-IMPORT's). A pass's state is derived: CANCELLED; UNPAID (no paid or imported period); ACTIVE (one covers today's Lagos date); else EXPIRED |
 | `pass_token_reason` | `FIRST_PAYMENT`, `IMPORT`, `REPLACED` (0009; REPLACED is refused by the database) |
 | `stored_file_kind` | `PASS_RECEIPT` (0009) |
+| `pass_pay_link_revoke_reason` | `ADMIN`, `REPLACED`, `EMAIL_FAILED`, `CANCELLED` (0011, PASS-2): why a payment link stopped before it was used |
+| `email_kind` | `PASS_LINK` (0011, PASS-2) |
+| `email_status` | `SENDING`, `ACCEPTED`, `FAILED` (0011, PASS-2). SENDING with no answer after 2 minutes is shown "not sent" (derived, not stored) |
 | `pass_unmatched_exit` | `NO_OPEN_ENTRY`, `DUPLICATE_EXIT` (0010, PASS-3): an exit that matched no open visit; DUPLICATE_EXIT when the pass's last GATE exit was 2 minutes ago or less |
 
 ## Functions
@@ -104,6 +107,8 @@ An entry gate, a payment booth or an exit gate. The table keeps the name
 | direction | gate_direction | no | `ENTRY`, `EXIT` or `BOOTH`. Never changes: operators are assigned by it |
 | is_active | boolean | no | default true |
 | created_at, updated_at | timestamptz | no | |
+
+Index (0011): `(id, site_id)` UNIQUE (`gate_id_site_id_key`), the target of a pass visit's gate keys.
 
 ## app_user
 
@@ -213,6 +218,7 @@ period. Exactly one subject (`payment_one_subject_check`).
 | id | uuid | no | PK |
 | site_id | uuid | no | FK → site |
 | ticket_id | uuid | yes | The ticket paid for (NOT NULL until 0009). Set if and only if `gate_id` is (`payment_gate_iff_ticket_check`) |
+| pass_pay_link_id | uuid | yes | 0011 (PASS-2). The link an online pass payment was opened from. (pass_pay_link_id, pass_period_id) → pass_pay_link (id, pass_period_id) (`payment_pass_pay_link_id_pass_period_id_fkey`, RESTRICT): a link of the payment's own period |
 | pass_period_id | uuid | yes | 0009. The pass period paid for. (pass_period_id, amount_kobo) → pass_period (id, amount_kobo) (`payment_pass_period_id_amount_kobo_fkey`, ON UPDATE RESTRICT): **the amount is the period's**. Never changes (`payment_guard`) |
 | amount_kobo | integer | no | `payment_amount_kobo_check`: > 0. **Equals the ticket's fee snapshot**: (ticket_id, amount_kobo) → ticket (id, fee_kobo) (`payment_ticket_id_amount_kobo_fkey`) |
 | method | payment_method | no | CASH, CARD, TRANSFER, or ONLINE (a Monnify payment not yet confirmed). Changes only ONLINE → CARD or TRANSFER, once, in the update that confirms it (`payment_guard`) |
@@ -243,7 +249,9 @@ Rules:
 - `payment_one_success_per_pass_period`, `payment_one_pending_per_pass_period` (0009): `UNIQUE (pass_period_id) WHERE status = 'SUCCESS'` / `'PENDING'`.
 - `payment_one_subject_check` (0009): exactly one of `ticket_id`, `pass_period_id`. `payment_gate_iff_ticket_check`: a booth if and only if a ticket.
 - `payment_pass_insert_guard` (0009, BEFORE INSERT): a pass payment is taken by an ADMIN, for an UNPAID period of a pass of the same site that is not cancelled.
-- Until PASS-2, pass payments are left alone by the booth, ticket settlement, the sweep and the late check (each filters `ticket_id IS NOT NULL`; tested).
+- PASS-2 (0011): settlement, the delayed checks, the late check and the sweep take pass payments too, only Monnify ones (`ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider = 'MONNIFY')`); the booth never sees them.
+- `payment_pass_link_check` (0011): a pass payment that is not CASH has a `pass_pay_link_id`; a CASH pass payment and a ticket payment have none.
+- `payment_pass_online_guard` (0011, BEFORE UPDATE): `pass_pay_link_id` never changes; an online pass payment becomes SUCCESS or DUPLICATE only with provider MONNIFY and `gateway_event` stored (Monnify's verify answer, written by settlement).
 - `payment_cash_check`: a cash payment is SUCCESS and carries no gateway field:
   no Paystack field, and (0007) no `provider`, `gateway_reference` or `gateway_event`.
 - `payment_duplicate_check` (0007, widened in 0008): DUPLICATE is a CARD or
@@ -387,7 +395,7 @@ payment).
 | site_id | uuid | no | FK → site |
 | seq | integer | no | 1, 2, 3… per pass. UNIQUE (`pass_period_pass_id_seq_key`); `pass_period_seq_check` ≥ 1; must be the next number (`pass_period_insert_guard`) |
 | months | integer | no | `pass_period_months_check`: 1–24; one the customer category allows (`pass_period_insert_guard`) |
-| amount_kobo | integer | no | `pass_period_amount_kobo_check`: > 0. Typed by an admin. **Frozen** once any payment exists for the period (`pass_period_guard`; the payment's key is also ON UPDATE RESTRICT) |
+| amount_kobo | integer | no | `pass_period_amount_kobo_check`: > 0. Typed by an admin. **Frozen**, with `months`, once any payment of any status exists for the period, or (0011) while a payment link for it is not revoked (an expired one included) (`pass_period_guard`; the payment's key is also ON UPDATE RESTRICT). A revoked link alone does not freeze |
 | status | pass_period_status | no | default UNPAID. UNPAID → PAID only (`pass_period_guard`); IMPORTED only at insert (PASS-IMPORT) |
 | paid_payment_id | uuid | yes | (paid_payment_id, id) → payment (id, pass_period_id) (`pass_period_paid_payment_id_id_fkey`): the payment that paid it, of THIS period. UNIQUE. `pass_period_paid_iff_payment_check`: set if and only if PAID |
 | start_date, end_date | date | yes | Africa/Lagos calendar dates, **set by the database** when the period becomes PAID (`pass_period_guard`, whatever the update says). `pass_period_dates_check`: both or neither, NULL if and only if UNPAID, start ≤ end. `pass_period_paid_end_check`: a PAID period ends on `pass_period_end(start_date, months)` |
@@ -403,7 +411,8 @@ Rules:
   import) may not overlap another period of the pass.
 - `pass_period_guard` (BEFORE UPDATE): `pass_id`, `site_id`, `seq`, creator,
   creation time and import batch never change; amount and months are frozen
-  once any payment exists for the period; a PAID or IMPORTED period never
+  once any payment exists for the period, or (0011) while a `pass_pay_link`
+  of the period has `revoked_at` NULL ("revoke it first"); a PAID or IMPORTED period never
   changes; UNPAID may become PAID only on a pass not cancelled, through a
   SUCCESS payment of this period. THE DATES: start = the later of
   `lagos_today()` and the day after the latest end date of the pass's other
@@ -412,6 +421,51 @@ Rules:
   `pass_period_end(start, months)`.
 
 Index: `(id, amount_kobo)` UNIQUE (target of the payment's amount key).
+
+## pass_pay_link (PASS-2, 0011)
+
+A payment link emailed to a pass holder, for one period. The token itself is
+never stored: only its SHA-256.
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK. `(id, pass_period_id)` UNIQUE (target of the payment's key) |
+| site_id | uuid | no | FK → site. The period's site (`pass_pay_link_guard`) |
+| pass_period_id | uuid | no | FK → pass_period |
+| token_hash | text | no | UNIQUE. `pass_pay_link_token_hash_check`: 64 lower-case hex characters |
+| created_by | uuid | no | FK → app_user: an ADMIN (`pass_pay_link_guard`) |
+| created_at | timestamptz | no | The database's `now()` (`pass_pay_link_guard`, whatever the insert says) |
+| expires_at | timestamptz | no | `created_at` + 24 hours, set by the database (`pass_pay_link_expiry_check`, `pass_pay_link_guard`) |
+| open_count, first_opened_at | integer, timestamptz | no, yes | The open hint (a hint only: mail scanners open links too). Only grows; `first_opened_at` set once (`pass_pay_link_open_count_check`, `pass_pay_link_guard`) |
+| used_at | timestamptz | yes | Set when the period is paid (cash or online) |
+| revoked_at, revoked_by, revoked_reason | timestamptz, uuid, pass_pay_link_revoke_reason | yes | Set together (`pass_pay_link_revoked_check`; `revoked_by` required for ADMIN and REPLACED). `pass_pay_link_used_or_revoked_check`: never both used and revoked |
+
+Rules:
+- `pass_pay_link_one_live_per_period`: `UNIQUE (pass_period_id) WHERE revoked_at IS NULL AND used_at IS NULL`.
+- `pass_pay_link_guard` (BEFORE INSERT, UPDATE, DELETE): an insert only by an
+  ADMIN, for an UNPAID period of a pass not cancelled, of the same site (the
+  period row locked); the times are the database's. Then the identity
+  (period, site, hash, creator, times) never changes; a used or revoked link
+  never changes; the open hint only grows; never deleted.
+
+## email_message (PASS-2, 0011)
+
+One email the system sent or tried to send. Never the body, never the token.
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK |
+| site_id | uuid | no | FK → site |
+| pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) |
+| pass_pay_link_id | uuid | yes | FK → pass_pay_link. `email_message_link_kind_check`: set if and only if `kind` is PASS_LINK |
+| kind | email_kind | no | |
+| status | email_status | no | default SENDING |
+| provider_message_id | text | yes | The mail service's id, when it accepted it |
+| error_category | text | yes | A short category (`timeout`, `refused`, …), never the service's text |
+| attempts | integer | no | `email_message_attempts_check` ≥ 0 |
+| created_at, updated_at | timestamptz | no | |
+
+Indexes: `(pass_id, created_at)`, `(pass_pay_link_id)`.
 
 ## pass_token (PASS-1)
 
@@ -452,9 +506,9 @@ admin's "Close this visit". Times are the database's `now()`.
 | id | uuid | no | PK |
 | site_id, pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) |
 | entered_at | timestamptz | yes | The entry scan's `now()`. Null for an unmatched exit |
-| entry_gate_id, entry_operator_id, entry_device_ref | uuid, uuid, text | yes | All set with `entered_at`, or none (`pass_visit_entry_fields_check`) |
+| entry_gate_id, entry_operator_id, entry_device_ref | uuid, uuid, text | yes | All set with `entered_at`, or none (`pass_visit_entry_fields_check`). 0011: (entry_gate_id, site_id) → gate (id, site_id) (`pass_visit_entry_gate_id_site_id_fkey`): a gate of the visit's own site (the migration first checks every existing row and stops if one does not match) |
 | exited_at | timestamptz | yes | Null while the visit is open |
-| exit_gate_id, exit_operator_id, exit_device_ref | uuid, uuid, text | yes | A gate exit |
+| exit_gate_id, exit_operator_id, exit_device_ref | uuid, uuid, text | yes | A gate exit. 0011: (exit_gate_id, site_id) → gate (id, site_id) (`pass_visit_exit_gate_id_site_id_fkey`) |
 | closed_by_admin_id, close_reason | uuid, text | yes | An admin's close, with its reason (1–200). `pass_visit_exit_fields_check`: a closed row has exactly one of the gate exit columns and the admin columns |
 | expired_at_exit | boolean | no | default false. The pass was not valid on the Lagos date of a gate exit (`NOT pass_valid_on`). Never set by an admin close |
 | unmatched_exit | pass_unmatched_exit | yes | Set if and only if `entered_at` is null (`pass_visit_kind_check`); such a row is born closed, at a gate |
@@ -489,7 +543,7 @@ the table by CASCADE (all tested; known issue L2 closed).
 | site_id | uuid | no | FK → site |
 | actor_id | uuid | yes | FK → app_user. Null **only** for `LOGIN_THROTTLED` (nobody is signed in when a sign-in block starts): CHECK `audit_log_actor_required_check` (`actor_id IS NOT NULL OR action::text = 'LOGIN_THROTTLED'`), 0005 |
 | action | audit_action | no | |
-| target_type | text | no | `site_setting`, `vehicle_category`, `gate`, `app_user`, `ticket`, `payment`; PASS-1: `customer_category`, `stored_file`, `pass`, `pass_period`; for `LOGIN_THROTTLED`: `user` (the account, when the username is one) or `login` (target_id `-`) |
+| target_type | text | no | `site_setting`, `vehicle_category`, `gate`, `app_user`, `ticket`, `payment`; PASS-1: `customer_category`, `stored_file`, `pass`, `pass_period`; PASS-2: `pass_pay_link` (sent, revoked), `payment` (paid online); for `LOGIN_THROTTLED`: `user` (the account, when the username is one) or `login` (target_id `-`) |
 | target_id | text | no | |
 | detail | jsonb | yes | Before and after values. Never a password, a hash or a token |
 | occurred_at | timestamptz | no | default `now()` |

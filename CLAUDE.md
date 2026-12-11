@@ -194,12 +194,19 @@ PASS-2 (payment link), PASS-4.
   offered), or (b) an ADMIN confirming CASH for it in the Admin Portal. The only
   other way a period is active is the audited import of existing pass users
   (job PASS-IMPORT). The database backs it: an active period points at a SUCCESS
-  payment of its own, or is marked imported. Until PASS-2, the sweep, the late
-  check and ticket settlement leave pass payments alone.
+  payment of its own, or is marked imported. Monnify's answer for a pass
+  payment is judged by the same check as a ticket's; the delayed checks and
+  the sweep cover pass payments too, always with Monnify.
 - **The amount is typed by the admin**: a positive whole number of kobo, at or
   above the minimum-amount setting when that setting is on (off by default). Each
-  amount set is audited with the admin's name. It is frozen once a payment link
-  or a cash confirmation exists for the period (enforced by the database).
+  amount set is audited with the admin's name. The amount and the duration of
+  a period are frozen (enforced by the database) while (a) a payment link for
+  it is live: not revoked and not used, an expired one included until it is
+  revoked; or (b) any payment for it exists, whatever its status; or (c) its
+  cash is confirmed. A revoked link alone does not freeze. To fix a wrong
+  amount: revoke the link, change the amount (audited with the admin's name),
+  send a new link; a renewal waiting for payment is fixed the same way,
+  without cancelling the pass.
 - **Period dates** are Africa/Lagos calendar dates, set when payment is
   confirmed, by the database, on its clock. A first period, or a late renewal
   (paid after the old end date), starts on the day payment is confirmed. An
@@ -222,12 +229,25 @@ PASS-2 (payment link), PASS-4.
   type, valid-until date. Phone, email and the receipt image are for admins
   only.
 - **Pass payment link** (PASS-2): our own link, emailed to the customer, valid
-  24 hours, replaced by Regenerate (the old one stops working). Its token is
-  random, stored only as a hash, and travels in the link's `#` fragment, so no
-  server, proxy or access log ever receives it. Opening it gives ONE Monnify
-  checkout offering CARD and ACCOUNT_TRANSFER. A new checkout is made only
-  after Monnify confirms the earlier one for that period is unpaid and past its
-  late-check window. The QR is never emailed; a receipt is.
+  24 hours, replaced by "Send a new link" (the old one stops working) and
+  stopped by "Revoke link" (audited). One link pays one period; each renewal
+  gets its own. Its token is random, stored only as a hash, and travels in the
+  link's `#` fragment, so no server, proxy or access log ever receives it; our
+  logs, database text, Redis keys and error messages never hold it. Opening the
+  link is read-only (it only counts the open, a hint: mail scanners open links
+  too); only its Pay button opens a checkout: ONE Monnify checkout offering
+  CARD and ACCOUNT_TRANSFER. A new checkout is made only after Monnify confirms
+  the earlier one for that period is unpaid and past its late-check window. The
+  pay page shows the first name, the surname's initial and the plate masked;
+  Monnify gets the anonymous customer address, never the holder's. The holder
+  pays exactly the amount; Monnify's fee is borne by the market. The link email
+  is sent within the admin's request (one try, one retry); if the mail service
+  refuses it the link is revoked at once. If it has no answer within 2 minutes
+  (the server may have stopped before sending), the pass page shows "not sent"
+  and the link stays usable until the admin revokes it or sends a new one.
+  Mail goes from passes@gsds.com.ng through SendGrid (PASS-2b, click and open
+  tracking off); `MAIL_DELIVERY` is `off` by default, the only value PASS-2a
+  accepts. The QR is never emailed; a receipt is (PASS-2b).
 
 ### Money
 
@@ -474,8 +494,9 @@ If a sprint needs one of these, stop and ask:
 - Dropping the device registry that the scope document lists — to confirm with
   management
 - Whether the Paystack test webhook can be shared with eparking's test setup
-- Passes (do not block PASS-1): the email service for the pass link and
-  receipts (provider, sending domain, who holds the account; blocks PASS-2);
-  the data and columns for importing existing pass users (PASS-IMPORT);
-  retention of pass personal data and receipt images, and the NDPA privacy
-  notice; the sticker's printer, size and material
+- Passes: the sending domain's authentication and DNS for passes@gsds.com.ng
+  (records added, never replaced) and who holds the SendGrid account (blocks
+  PASS-2b); the data and columns for importing existing pass users
+  (PASS-IMPORT); retention of pass personal data and receipt images, and the
+  NDPA privacy notice (test emails go without it; it is added before
+  go-live); the sticker's printer, size and material

@@ -51,12 +51,12 @@ export function StickerPrinter({ passId, holderName, plate, printCount }: { pass
     return (
       <div className="mt-4 max-w-xl space-y-3">
         <p className="text-sm text-ink-soft">
-          {holderName} · <span className="font-mono">{plate}</span> · printed {printCount} time{printCount === 1 ? '' : 's'} so far.
-          Each &ldquo;Get sticker&rdquo; counts as one print, in the audit log. The QR is the same every time.
+          {holderName} · <span className="font-mono">{plate}</span> · QR issued for printing {printCount} time{printCount === 1 ? '' : 's'} so far.
+          Each &ldquo;Get sticker&rdquo; counts as one issue, in the audit log (the page cannot tell whether it was printed). The QR is the same every time.
         </p>
         {printed !== null ? (
           <p role="status" className="rounded-md bg-good-wash px-3 py-2 text-sm text-good">
-            Print {printed} sent to the printer. The QR is no longer held by this page.
+            Issue {printed}: the print dialog closed. The QR is no longer held by this page.
           </p>
         ) : null}
         {error ? <p role="alert" className="rounded-md bg-bad-wash px-3 py-2 text-sm text-bad">{error}</p> : null}
