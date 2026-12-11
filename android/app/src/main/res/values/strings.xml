@@ -107,6 +107,7 @@
     <string name="point_at_ticket">Point the camera at the ticket\'s QR.</string>
     <string name="camera_denied">The camera is not allowed. Type the ticket or use Find by number.</string>
     <string name="camera_failed">The camera could not start (%1$s). Type the ticket or use Find by number.</string>
+    <string name="no_camera">This device has no camera. Type the ticket or use Find by number.</string>
     <string name="open_camera_setting">Allow the camera</string>
 
     <!-- PASS-3: passes at the gates (PassRules.kt). Plain words; never a token. -->

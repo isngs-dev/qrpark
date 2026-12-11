@@ -103,7 +103,7 @@ class ScanActivity : AppCompatActivity() {
         binding.scanHint.text = when (resumption.hint) {
             ScanHint.POINT_AT_TICKET -> getString(R.string.point_at_ticket)
             ScanHint.CAMERA_DENIED -> getString(R.string.camera_denied)
-            ScanHint.CAMERA_FAILED -> getString(R.string.camera_failed, cameraFailure)
+            ScanHint.CAMERA_FAILED -> failureText()
         }
         binding.cameraSettingsButton.visibility = if (resumption.offerSettings) View.VISIBLE else View.GONE
     }
@@ -114,6 +114,10 @@ class ScanActivity : AppCompatActivity() {
     private fun openCameraSetting() {
         startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
     }
+
+    /** MONI-2: "no camera" when the device lists none; otherwise the reason, the count and each facing. */
+    private fun failureText(): String =
+        if (cameraFailure.isEmpty()) getString(R.string.no_camera) else getString(R.string.camera_failed, cameraFailure)
 
     private fun cameraPermitted(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -128,15 +132,33 @@ class ScanActivity : AppCompatActivity() {
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
                 .also { it.setAnalyzer(analysisExecutor, ::analyse) }
+            // MONI-2: the camera the device lists, back first (as before), else
+            // front, else any other. Was: always CameraSelector.DEFAULT_BACK_CAMERA,
+            // which threw IllegalArgumentException on a device with no back camera.
+            val cameras = provider.availableCameraInfos
+            val facings = cameras.map { it.lensFacing }
+            val choice = chooseCamera(facings)
+            if (choice.pick == CameraPick.NONE) {
+                cameraState = CameraState.FAILED
+                cameraFailure = ""
+                binding.scanHint.text = failureText()
+                return@addListener
+            }
+            val selector = when (choice.pick) {
+                CameraPick.BACK -> CameraSelector.DEFAULT_BACK_CAMERA
+                CameraPick.FRONT -> CameraSelector.DEFAULT_FRONT_CAMERA
+                else -> cameras[choice.index].cameraSelector
+            }
             try {
                 provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                provider.bindToLifecycle(this, selector, preview, analysis)
                 binding.scanHint.text = getString(R.string.point_at_ticket)
             } catch (e: Exception) {
                 cameraState = CameraState.FAILED
-                // The platform's own reason (no QR text is involved here).
-                cameraFailure = e.javaClass.simpleName
-                binding.scanHint.text = getString(R.string.camera_failed, cameraFailure)
+                // The platform's own reason and the cameras listed: numbers and
+                // words only (no QR text is involved here).
+                cameraFailure = "${e.javaClass.simpleName}; ${cameraSummary(facings)}"
+                binding.scanHint.text = failureText()
             }
         }, ContextCompat.getMainExecutor(this))
     }
