@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { GATEWAY_PAYMENTS, SettlementService } from '../payments/settlement.service';
 import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from './verify-schedule';
+import { redisConnection } from './redis-connection';
 
 /**
  * Two background jobs, both of which change a payment ONLY from Paystack's
@@ -49,17 +50,9 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     private readonly settlement: SettlementService,
   ) {}
 
+  /** PASS-2b: moved to jobs/redis-connection.ts, unchanged (the "mail" queue uses it too). */
   private connection(): ConnectionOptions {
-    const url = new URL(process.env.REDIS_URL ?? 'redis://localhost:6380');
-    return {
-      host: url.hostname,
-      port: Number(url.port || 6379),
-      username: url.username || undefined,
-      password: url.password ? decodeURIComponent(url.password) : undefined,
-      ...(url.protocol === 'rediss:' ? { tls: {} } : {}),
-      // BullMQ workers require this.
-      maxRetriesPerRequest: null,
-    };
+    return redisConnection();
   }
 
   async onModuleInit() {

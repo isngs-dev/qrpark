@@ -128,6 +128,7 @@ enum PassPayLinkRevokeReason {
 /// PASS-2: which email. PASS-2b adds the receipt.
 enum EmailKind {
   PASS_LINK
+  PASS_RECEIPT // PASS-2b: sent through the "mail" queue, rebuilt from the payment at send time
 
   @@map("email_kind")
 }
@@ -137,6 +138,12 @@ enum EmailStatus {
   SENDING
   ACCEPTED
   FAILED
+  // PASS-2b: SendGrid's signed events, and mail turned off
+  DELIVERED
+  BOUNCED
+  DROPPED
+  DEFERRED
+  NOT_SENT
 
   @@map("email_status")
 }
@@ -233,6 +240,7 @@ enum AuditAction {
   PASS_LINK_SENT // a payment link made and emailed (replaced: true when it replaced a live one)
   PASS_LINK_REVOKED // a link stopped by an admin, or by the system (cash, cancel, email failed)
   PASS_ONLINE_PAID // Monnify's verify answer made a pass period PAID through its link
+  PASS_RECEIPT_EMAIL_RESENT // PASS-2b: an admin queued the receipt email again
 
   @@map("audit_action")
 }
@@ -650,8 +658,9 @@ model Payment {
   // PASS-2: the link a pass payment was opened from (same period: the key is
   // (pass_pay_link_id, pass_period_id)). Set exactly for a pass payment that
   // is not cash (payment_pass_link_check).
-  passPayLinkId String?      @map("pass_pay_link_id") @db.Uuid
-  passPayLink   PassPayLink? @relation(fields: [passPayLinkId, passPeriodId], references: [id, passPeriodId], onDelete: Restrict, onUpdate: Restrict)
+  passPayLinkId String?        @map("pass_pay_link_id") @db.Uuid
+  passPayLink   PassPayLink?   @relation(fields: [passPayLinkId, passPeriodId], references: [id, passPeriodId], onDelete: Restrict, onUpdate: Restrict)
+  emails        EmailMessage[] // PASS-2b: a pass payment's receipt emails
 
   status PaymentStatus @default(PENDING)
 
@@ -830,17 +839,24 @@ model EmailMessage {
   passPayLinkId String?      @map("pass_pay_link_id") @db.Uuid
   passPayLink   PassPayLink? @relation(fields: [passPayLinkId], references: [id], onDelete: Restrict)
 
+  /// PASS-2b: the receipt's payment (PASS_RECEIPT only).
+  paymentId String?  @map("payment_id") @db.Uuid
+  payment   Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
   kind              EmailKind
   status            EmailStatus @default(SENDING)
   providerMessageId String?     @map("provider_message_id")
   errorCategory     String?     @map("error_category")
   attempts          Int         @default(0)
+  /// PASS-2b: when SendGrid's last signed event for it arrived.
+  lastEventAt       DateTime?   @map("last_event_at") @db.Timestamptz(6)
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@index([passId, createdAt])
   @@index([passPayLinkId])
+  @@index([paymentId])
   @@map("email_message")
 }
 

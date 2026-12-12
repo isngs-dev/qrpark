@@ -12,7 +12,8 @@ import { RedisService } from '../redis.service';
 
 /** Requests per address per minute. */
 // PASS-2: the public pay page's two calls (POST /pass-pay/view, /pass-pay/checkout).
-export const PUBLIC_LIMITS = { return: 30, webhook: 120, 'pay-view': 20, 'pay-checkout': 6 } as const;
+// PASS-2b: SendGrid's signed event webhook, limited like Monnify's.
+export const PUBLIC_LIMITS = { return: 30, webhook: 120, 'pay-view': 20, 'pay-checkout': 6, 'sendgrid-events': 120 } as const;
 const WINDOW_MS = 60_000;
 /** How long a queued verify for one reference blocks another. */
 export const VERIFY_DEDUPE_MS = 60_000;
@@ -30,7 +31,8 @@ export class PublicThrottle {
   /** True when this address may make one more [route] request now. */
   async allow(route: keyof typeof PUBLIC_LIMITS, address: string): Promise<boolean> {
     // PASS-2: the pay page's limits keep their own prefix, apart from PAY-2's return and webhook limits.
-    const prefix = route === 'pay-view' || route === 'pay-checkout' ? 'pass-pay:throttle' : 'pay2:throttle';
+    const prefix =
+      route === 'pay-view' || route === 'pay-checkout' ? 'pass-pay:throttle' : route === 'sendgrid-events' ? 'mail:throttle' : 'pay2:throttle';
     const key = `${prefix}:${route}:${createHash('sha256').update(address).digest('hex').slice(0, 32)}`;
     try {
       const count = Number(await this.redis.connection().eval(HIT, 1, key, WINDOW_MS));

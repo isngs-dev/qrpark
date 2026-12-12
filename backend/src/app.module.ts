@@ -42,9 +42,13 @@ import { PassLinksService } from './passes/pass-links.service';
 import { PassPayService } from './passes/pass-pay.service';
 import { PassPayController } from './passes/pass-pay.controller';
 import { MailService } from './mail/mail.service';
+import { ReceiptMailService } from './mail/receipt-mail.service';
+import { SendGridEventsController } from './mail/sendgrid-events.controller';
+import { envFileOptions } from './config/test-run';
 
 @Module({
-  imports: [ConfigModule.forRoot({ isGlobal: true }), CoreModule, AuthModule],
+  // PASS-2b rule 7: no .env file is read in a test run (config/test-run.ts).
+  imports: [ConfigModule.forRoot(envFileOptions(process.env)), CoreModule, AuthModule],
   controllers: [
     HealthController,
     ConfigController,
@@ -60,6 +64,7 @@ import { MailService } from './mail/mail.service';
     PassesController,
     PassVisitsController,
     PassPayController,
+    SendGridEventsController,
   ],
   providers: [
     ReportsService,
@@ -100,6 +105,7 @@ import { MailService } from './mail/mail.service';
     PassLinksService,
     PassPayService,
     MailService,
+    ReceiptMailService,
     // Every endpoint is authenticated and role-checked unless it opts out
     // with @Public(). Enforced here, not in any client.
     { provide: APP_GUARD, useClass: AuthGuard },

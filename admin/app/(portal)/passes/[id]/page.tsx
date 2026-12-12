@@ -2,14 +2,14 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { lagosTime, naira } from '@/lib/config-types';
 import { getPass } from '@/lib/passes';
-import { EMAIL_STATUS_LABELS, LINK_REVOKE_LABELS, LINK_STATE_LABELS, PASS_STATE_LABELS, PASS_STATE_TONES, monthsLabel, type PassView } from '@/lib/passes-types';
+import { EMAIL_STATUS_BAD, EMAIL_STATUS_LABELS, LINK_REVOKE_LABELS, LINK_STATE_LABELS, MAIL_DELIVERY_TEXT, PASS_STATE_LABELS, PASS_STATE_TONES, monthsLabel, type EmailInfo, type PassView } from '@/lib/passes-types';
 import { dayLabel, METHOD_LABELS } from '@/lib/reports-types';
 import { Refused } from '../../report-frame';
 import { Card } from '../../settings/form-bits';
 import { Pill, TableWrap, Td, Th, Tr } from '../../ui';
 import { flagLabel } from '@/lib/pass-visits-types';
 import { CloseVisitForm } from '../../pass-visits/close-visit-form';
-import { AmountForm, CancelForm, CashForm, RenewForm, RevokeLinkForm, SendLinkForm } from './pass-forms';
+import { AmountForm, CancelForm, CashForm, RenewForm, ResendReceiptForm, RevokeLinkForm, SendLinkForm } from './pass-forms';
 
 export const metadata = { title: 'Pass · QR Parking Admin' };
 
@@ -146,6 +146,8 @@ export default async function PassPage({
         </div>
       ) : null}
 
+      <EmailsPanel pass={p} />
+
       {!waiting && firstPaid && p.state !== 'CANCELLED' ? (
         <div className="mt-5">
           <Card title="Renew" description="A new period, paid like the first. The same QR stays valid; nothing needs reprinting.">
@@ -246,6 +248,50 @@ export default async function PassPage({
  * transfer); the period becomes PAID only when Monnify confirms it to the
  * backend. The token is never shown: only its hash is stored.
  */
+/**
+ * PASS-2b: the latest payment-link email and receipt email, each with its
+ * status and time (plan section 7.5). Bounced and dropped are in red; a
+ * receipt that did not reach the holder offers "Send receipt again".
+ */
+function EmailsPanel({ pass: p }: { pass: PassView }) {
+  const emails = p.emails;
+  const notice = p.mailDelivery ? MAIL_DELIVERY_TEXT[p.mailDelivery] : null;
+  if (!emails?.link && !emails?.receipt && !notice) return null;
+  const row = (title: string, e: EmailInfo | null) => (
+    <>
+      <dt className="text-ink-soft">{title}</dt>
+      <dd>
+        {e ? (
+          <>
+            <span className={EMAIL_STATUS_BAD.has(e.status) ? 'font-semibold text-bad' : ''}>{EMAIL_STATUS_LABELS[e.status]}</span>
+            <span className="ml-2 text-ink-soft">
+              {lagosTime(e.at)}
+              {e.periodSeq ? ` · period ${e.periodSeq}` : ''}
+              {e.status === 'SENDING' && e.attempts > 0 ? ` · attempt ${e.attempts} of 5 failed, trying again` : ''}
+            </span>
+          </>
+        ) : 'none sent'}
+      </dd>
+    </>
+  );
+  const receipt = emails?.receipt ?? null;
+  return (
+    <div className="mt-5">
+    <Card title="Emails">
+      {notice ? <p className="mb-3 text-sm text-pending" data-testid="mail-delivery">{notice}</p> : null}
+      {receipt && EMAIL_STATUS_BAD.has(receipt.status) ? (
+        <p className="mb-3 text-sm font-semibold text-bad" data-testid="receipt-not-sent">Receipt email not sent</p>
+      ) : null}
+      <dl className="mb-3 grid grid-cols-[11rem_1fr] gap-y-1 text-sm" data-testid="emails">
+        {row('Payment link email', emails?.link ?? null)}
+        {row('Receipt email', receipt)}
+      </dl>
+      {receipt?.resendable && receipt.periodId && p.mailDelivery !== 'off' ? <ResendReceiptForm passId={p.id} periodId={receipt.periodId} /> : null}
+    </Card>
+    </div>
+  );
+}
+
 function PayLinkPanel({ pass: p }: { pass: PassView }) {
   const waiting = p.awaitingPayment!;
   const link = p.payLink ?? null;
@@ -274,11 +320,11 @@ function PayLinkPanel({ pass: p }: { pass: PassView }) {
           <dt className="text-ink-soft">Email</dt>
           <dd>
             {link.email ? (
-              <span className={link.email.status === 'FAILED' || link.email.status === 'NOT_SENT' ? 'font-medium text-bad' : ''}>
+              <span className={EMAIL_STATUS_BAD.has(link.email.status) ? 'font-medium text-bad' : ''}>
                 {EMAIL_STATUS_LABELS[link.email.status]}
               </span>
             ) : '—'}
-            {link.email?.status === 'NOT_SENT' && live ? (
+            {link.email && (link.email.status === 'NO_ANSWER' || link.email.status === 'BOUNCED' || link.email.status === 'DROPPED') && live ? (
               <span className="ml-2 text-ink-soft">The holder may not have it. Revoke it, or send a new link.</span>
             ) : null}
           </dd>
@@ -293,7 +339,9 @@ function PayLinkPanel({ pass: p }: { pass: PassView }) {
         <p className="mb-3 text-sm text-pending">An online payment was started and is waiting for Monnify. Nothing can be sent or changed until it ends.</p>
       ) : null}
       <div className="grid gap-5 md:grid-cols-2">
-        {waiting.paymentPending ? null : (
+        {waiting.paymentPending ? null : p.mailDelivery === 'off' ? (
+          <p className="text-sm text-ink-soft" data-testid="mail-off">Email is off on this server: a payment link cannot be sent. Take cash, or ask the server administrator to turn email on.</p>
+        ) : (
           <SendLinkForm passId={p.id} periodId={waiting.periodId} amountLabel={naira(waiting.amountKobo)} email={p.email ?? ''} replaces={live} />
         )}
         {live ? <RevokeLinkForm passId={p.id} periodId={waiting.periodId} /> : null}

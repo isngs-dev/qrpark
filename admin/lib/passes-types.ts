@@ -63,6 +63,10 @@ export interface PassView {
   } | null;
   /** PASS-2: the latest payment link of the period waiting for payment (only on the pass page's answer). */
   payLink?: PayLink | null;
+  /** PASS-2b: the latest link email and receipt email of the pass. */
+  emails?: PassEmails;
+  /** PASS-2b: this server's MAIL_DELIVERY. */
+  mailDelivery?: MailDelivery;
   periods: PassPeriod[];
   createdAt: string;
   createdBy: string;
@@ -90,9 +94,33 @@ export interface PayLink {
   revokedAt: string | null;
   revokedBy: string | null;
   revokedReason: 'ADMIN' | 'REPLACED' | 'EMAIL_FAILED' | 'CANCELLED' | null;
-  /** NOT_SENT: no answer from the mail service within 2 minutes (the backend may have stopped before sending). */
-  email: { status: 'SENDING' | 'ACCEPTED' | 'FAILED' | 'NOT_SENT'; at: string; error: string | null } | null;
+  /** NO_ANSWER: no answer from the mail service within 2 minutes (the backend may have stopped before sending). */
+  email: { status: EmailStatus; at: string; error: string | null } | null;
 }
+
+/**
+ * PASS-2b: an email's status. SENDING, ACCEPTED, FAILED, NOT_SENT (email is
+ * off on this server) and SendGrid's signed events (DELIVERED, BOUNCED,
+ * DROPPED, DEFERRED) are stored; NO_ANSWER is derived (still SENDING after
+ * 2 minutes for a link, 15 minutes for a receipt).
+ */
+export type EmailStatus = 'SENDING' | 'ACCEPTED' | 'FAILED' | 'NO_ANSWER' | 'DELIVERED' | 'BOUNCED' | 'DROPPED' | 'DEFERRED' | 'NOT_SENT';
+
+export interface EmailInfo {
+  status: EmailStatus;
+  at: string;
+  attempts: number;
+  error: string | null;
+  periodId: string | null;
+  periodSeq: number | null;
+}
+
+export interface PassEmails {
+  link: EmailInfo | null;
+  receipt: (EmailInfo & { resendable: boolean }) | null;
+}
+
+export type MailDelivery = 'off' | 'sendgrid-sandbox' | 'sendgrid';
 
 export const LINK_STATE_LABELS: Record<PayLink['state'], string> = {
   LIVE: 'Live',
@@ -108,11 +136,27 @@ export const LINK_REVOKE_LABELS: Record<NonNullable<PayLink['revokedReason']>, s
   CANCELLED: 'the pass was cancelled',
 };
 
-export const EMAIL_STATUS_LABELS: Record<NonNullable<PayLink['email']>['status'], string> = {
+/** The words of the PASS-2 plan, section 7.5. */
+export const EMAIL_STATUS_LABELS: Record<EmailStatus, string> = {
   SENDING: 'sending…',
-  ACCEPTED: 'accepted by the mail service',
-  FAILED: 'not sent: the mail service refused it',
-  NOT_SENT: 'not sent: no answer from the mail service',
+  ACCEPTED: 'sent, waiting for delivery',
+  DELIVERED: 'delivered',
+  BOUNCED: 'bounced: the address was refused. Check the email address, then send again',
+  DROPPED: 'not delivered (SendGrid dropped it)',
+  DEFERRED: 'delayed by the receiving server',
+  FAILED: 'not sent',
+  NO_ANSWER: 'not sent: no answer from the mail service',
+  NOT_SENT: 'email is off on this server',
+};
+
+/** Shown in red: the holder did not get it. */
+export const EMAIL_STATUS_BAD: ReadonlySet<EmailStatus> = new Set<EmailStatus>(['FAILED', 'NO_ANSWER', 'BOUNCED', 'DROPPED']);
+
+/** What the pass page says about this server's email (MAIL_DELIVERY). */
+export const MAIL_DELIVERY_TEXT: Record<MailDelivery, string | null> = {
+  off: 'Email is off on this server: payment links and receipts cannot be emailed. The server administrator turns it on.',
+  'sendgrid-sandbox': "Email is in SendGrid's test mode on this server: each message is checked by SendGrid but not delivered.",
+  sendgrid: null,
 };
 
 /** A list row: the view without its periods. */

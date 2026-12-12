@@ -264,6 +264,8 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   PASS_LINK_SENT: ['plate', 'periodSeq', 'amountKobo', 'expiresAt', 'replaced'],
   PASS_LINK_REVOKED: ['plate', 'periodSeq', 'reason', 'note'],
   PASS_ONLINE_PAID: ['plate', 'periodSeq', 'amountKobo', 'method', 'reference', 'startDate', 'endDate'],
+  // PASS-2b: never the address, the subject or the body.
+  PASS_RECEIPT_EMAIL_RESENT: ['plate', 'periodSeq'],
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_FIELDS);

@@ -73,6 +73,9 @@ const ROUTES: Record<string, Access> = {
   // PASS-2: the payment link (send, send a new one, revoke), in the Admin Portal only.
   'POST /admin/passes/:id/periods/:periodId/link': ADMIN,
   'POST /admin/passes/:id/periods/:periodId/link/revoke': ADMIN,
+  // PASS-2b: send the receipt email again; SendGrid's signed events (refused without a valid signature).
+  'POST /admin/passes/:id/periods/:periodId/receipt-email': ADMIN,
+  'POST /sendgrid/events': 'SIGNED',
   // PASS-3: pass visits, and the gates for the PASS-3 app.
   'GET /admin/pass-visits': ADMIN,
   'POST /admin/pass-visits/:id/close': ADMIN,

@@ -1,7 +1,7 @@
 'use client';
 
 import { useActionState, useState } from 'react';
-import { cancelPass, confirmPassCash, openRenewal, revokePayLink, sendPayLink, setPeriodAmount, type ActionState } from '@/lib/passes-actions';
+import { cancelPass, confirmPassCash, openRenewal, resendReceipt, revokePayLink, sendPayLink, setPeriodAmount, type ActionState } from '@/lib/passes-actions';
 import { monthsLabel } from '@/lib/passes-types';
 import { Feedback, SubmitButton } from '../../settings/form-bits';
 
@@ -103,6 +103,19 @@ export function RevokeLinkForm({ passId, periodId }: { passId: string; periodId:
         <input id="revoke-note" name="note" maxLength={200} placeholder="e.g. wrong amount" className={input} />
       </div>
       <SubmitButton variant="quiet" pendingLabel="…">Revoke link</SubmitButton>
+      <div className="w-full"><Feedback state={state} /></div>
+    </form>
+  );
+}
+
+/** PASS-2b: one button; a double click posts once (the form is pending). */
+export function ResendReceiptForm({ passId, periodId }: { passId: string; periodId: string }) {
+  const [state, action] = useActionState<ActionState, FormData>(resendReceipt, {});
+  return (
+    <form action={action} className="flex flex-wrap items-center gap-2">
+      <input type="hidden" name="passId" value={passId} />
+      <input type="hidden" name="periodId" value={periodId} />
+      <SubmitButton variant="quiet" pendingLabel="Sending…">Send receipt again</SubmitButton>
       <div className="w-full"><Feedback state={state} /></div>
     </form>
   );

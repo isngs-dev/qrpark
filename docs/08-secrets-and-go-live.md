@@ -20,6 +20,16 @@ is made is in `docs/07-deploy-digitalocean.md` step 6.
 | `DROPLET_IP` | no | typed (the DNS check and the sslip.io fallback) | the runbook |
 | `SITE_CODE`, `SITE_NAME` | no | `garki-test` and a display name | api, seed |
 | `QRPARK_TAG` | no | the deployed commit (`git rev-parse --short HEAD`) | compose (image tags) |
+| `PAYMENT_PROVIDER` | no (default `paystack`) | typed: `paystack` or `monnify`; anything else stops the api | api |
+| `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, `MONNIFY_CONTRACT_CODE` | only for `monnify` | hidden prompt, Monnify **sandbox** (`MK_TEST_...`); a live key stops the api | api |
+| `MONNIFY_REDIRECT_URL` | only for `monnify` | `https://<API_HOST>/monnify/return` | api |
+| `MONNIFY_WEBHOOK_IPS` | no | optional allow-list for the webhook | api |
+| `RECEIPTS_DIR` | set by compose.prod.yml (`/data/receipts`), not in `.env` | — | api |
+| `MAIL_DELIVERY` | no (default `off`) | typed: `off`, `sendgrid-sandbox` or `sendgrid`; anything else stops the api (PASS-2b, docs/07 §10c) | api |
+| `SENDGRID_API_KEY` | yes | hidden prompt: a SendGrid **restricted** key, Mail Send only; needed when `MAIL_DELIVERY` is not `off` | api |
+| `MAIL_FROM_ADDRESS` | no | `passes@gsds.com.ng`; needed when not `off` | api |
+| `PASS_PAY_URL` | no | `https://<API_HOST>/pay` exactly; needed when not `off` | api |
+| `SENDGRID_EVENT_PUBLIC_KEY` | no (a public key; still kept only in `.env`) | hidden prompt: the Signed Event Webhook's verification key; without it delivery and bounce events are refused | api |
 
 Outside `.env`, kept elsewhere:
 
@@ -31,6 +41,7 @@ Outside `.env`, kept elsewhere:
 | Operators' and the admin's passwords | your password manager; handed over in person |
 | Database backups | `/var/backups/qrpark` (mode 600) and copies on an encrypted drive |
 | Paystack dashboard login | your password manager (Paystack's own two-factor) |
+| SendGrid account login (PASS-2b) | your password manager (SendGrid's own two-factor) |
 
 Not secrets, never configured: device lists (no device registry), Caddy's
 certificates (made and renewed by Caddy, kept in its data volume).

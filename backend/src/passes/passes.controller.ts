@@ -23,6 +23,7 @@ import { MAX_CANCEL_REASON } from './pass-rules';
 import { PassesService, type PassListFilter } from './passes.service';
 import { PassVisitsService } from './pass-visits.service';
 import { MAX_REVOKE_NOTE, PassLinksService } from './pass-links.service';
+import { ReceiptMailService } from '../mail/receipt-mail.service';
 
 /**
  * PASS-1: passes in the Admin Portal (docs/api.md, "Admin: passes"). ADMIN
@@ -99,6 +100,7 @@ export class PassesController {
     private readonly passes: PassesService,
     private readonly visits: PassVisitsService,
     private readonly links: PassLinksService,
+    private readonly receipts: ReceiptMailService,
   ) {}
 
   // ------------------------------------------------- customer categories
@@ -213,6 +215,14 @@ export class PassesController {
   @HttpCode(200)
   revokeLink(@Param('id') id: string, @Param('periodId') periodId: string, @Body() body: RevokeLinkDto, @CurrentActor() actor: Actor) {
     return this.links.revoke(id, periodId, actor.id, body.note);
+  }
+
+  /** PASS-2b: queue the period's receipt email again (it FAILED, BOUNCED, DROPPED, was not sent, or got no answer). Audited. */
+  @Roles('ADMIN')
+  @Post('passes/:id/periods/:periodId/receipt-email')
+  async resendReceipt(@Param('id') id: string, @Param('periodId') periodId: string, @CurrentActor() actor: Actor) {
+    await this.receipts.resend(id, periodId, actor.id);
+    return this.passes.get(id);
   }
 
   @Roles('ADMIN')

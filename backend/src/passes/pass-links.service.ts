@@ -15,6 +15,13 @@ export const MAX_REVOKE_NOTE = 200;
 const EMAIL_FAILED_TEXT: Record<string, string> = {
   timeout: 'the mail service did not answer in time',
   'mail-off': 'email is turned off on this server',
+  // PASS-2b: SendGrid's answers, in plain words (never SendGrid's own text).
+  'refused-key': 'SendGrid refused our key (ask the server administrator)',
+  'refused-request': 'SendGrid refused the message (check the sender address and the holder\'s email address)',
+  'too-large': 'SendGrid refused the message as too large',
+  'rate-limited': 'SendGrid asked us to slow down; try again in a minute',
+  'sendgrid-error': 'SendGrid could not take it just now',
+  unreachable: 'SendGrid could not be reached',
 };
 
 /**

@@ -7,6 +7,7 @@ import { amountMatches, paystackPaidAt, windowExpired } from '../paystack/verdic
 import { ATTENTION_TEXT, monnifyAttention, monnifyConfirmedMethod, monnifyPaid, monnifyStorable } from '../monnify/verdicts';
 import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from '../jobs/verify-schedule';
 import { AuditService } from '../audit/audit.service';
+import { ReceiptMailService } from '../mail/receipt-mail.service';
 import { markPassPeriodPaid } from '../passes/pass-paid';
 
 /**
@@ -73,6 +74,7 @@ export class SettlementService {
     private readonly site: SiteService,
     private readonly gateways: GatewayRegistry,
     private readonly audit: AuditService,
+    private readonly receipts: ReceiptMailService,
   ) {}
 
   /** The gateway's answer as stored on the payment: each provider into its own columns. */
@@ -113,11 +115,20 @@ export class SettlementService {
     provider: PaymentProvider = 'PAYSTACK',
   ): Promise<SettleResult> {
     const siteId = await this.site.getId();
-    return this.prisma.$transaction(
+    // PASS-2b: the receipt row is made in the transaction; its job is queued after the commit.
+    let receipt: { paymentId: string; emailId: string } | null = null;
+    const result = await this.prisma.$transaction(
       async (tx) => {
         const found = await tx.payment.findFirst({ where: { siteId, reference }, select: { id: true, ticketId: true } });
         // PASS-2: a pass payment (a link's) settles through the same judgement, on its pass period.
-        if (found && found.ticketId === null) return this.settlePass(tx, siteId, found.id, reference, data, source, provider);
+        if (found && found.ticketId === null) {
+          const settled = await this.settlePass(tx, siteId, found.id, reference, data, source, provider);
+          if (settled.result === 'settled') {
+            const emailId = await this.receipts.prepare(tx, siteId, settled.passId!, found.id);
+            if (emailId) receipt = { paymentId: found.id, emailId };
+          }
+          return settled.result;
+        }
         if (!found) {
           this.logger.warn(`Paystack SUCCESS for unknown reference ${reference} via ${source}; ignored`);
           return 'unknown-reference';
@@ -171,6 +182,9 @@ export class SettlementService {
       },
       { timeout: 20_000 },
     );
+    const queued = receipt as { paymentId: string; emailId: string } | null;
+    if (queued) await this.receipts.enqueue(queued.paymentId, queued.emailId);
+    return result;
   }
 
   /**
@@ -258,29 +272,29 @@ export class SettlementService {
     data: Record<string, unknown>,
     source: 'webhook' | 'verify',
     provider: PaymentProvider,
-  ): Promise<SettleResult> {
+  ): Promise<{ result: SettleResult; passId?: string }> {
     const target = await tx.payment.findUniqueOrThrow({
       where: { id: paymentId },
       select: { passPeriodId: true, passPeriod: { select: { passId: true, seq: true } } },
     });
-    if (!target.passPeriodId || !target.passPeriod) return 'unknown-reference';
+    if (!target.passPeriodId || !target.passPeriod) return { result: 'unknown-reference' };
     const passId = target.passPeriod.passId;
     const [pass] = await tx.$queryRaw<Array<{ plate: string; cancelled: boolean }>>`
       SELECT plate, cancelled_at IS NOT NULL AS cancelled FROM pass WHERE id = ${passId}::uuid FOR UPDATE`;
     const [{ status, db_now }] = await tx.$queryRaw<Array<{ status: string; db_now: Date }>>`
       SELECT status::text AS status, now() AS db_now FROM payment WHERE id = ${paymentId}::uuid FOR UPDATE`;
-    if (status === 'SUCCESS' || status === 'DUPLICATE') return 'already';
+    if (status === 'SUCCESS' || status === 'DUPLICATE') return { result: 'already' };
     const [period] = await tx.$queryRaw<Array<{ status: string }>>`
       SELECT status::text AS status FROM pass_period WHERE id = ${target.passPeriodId}::uuid FOR UPDATE`;
 
     const payment = await tx.payment.findUniqueOrThrow({ where: { id: paymentId } });
     const verdict = await this.judge(tx, payment, reference, data, source, provider, 'the pass period');
-    if (!verdict.ok) return verdict.result;
+    if (!verdict.ok) return { result: verdict.result };
     const method = verdict.method;
 
     if (pass.cancelled) {
       await this.writeAttention(tx, payment, { reason: 'PASS_CANCELLED', amountPaidKobo: payment.amountKobo });
-      return 'attention';
+      return { result: 'attention' };
     }
     if (period.status !== 'UNPAID') {
       await tx.payment.update({ where: { id: paymentId }, data: { status: 'DUPLICATE', method, ...this.answerColumns(provider, data) } });
@@ -288,7 +302,7 @@ export class SettlementService {
         `DOUBLE_PAYMENT for ${reference} via ${source}: Monnify confirmed a payment for pass ${passId} period ` +
           `${target.passPeriod.seq}, which was already paid. Recorded as DUPLICATE; refund it in the Monnify dashboard.`,
       );
-      return 'duplicate';
+      return { result: 'duplicate' };
     }
     await tx.payment.update({
       where: { id: paymentId },
@@ -317,7 +331,7 @@ export class SettlementService {
       this.logger.warn(`LATE_SUCCESS for ${reference} via ${source}: Monnify confirmed a pass payment marked ${status}. Period PAID.`);
     }
     this.logger.log(`Pass payment ${reference} SUCCESS (${method}) via ${source}; pass ${passId} period PAID`);
-    return 'settled';
+    return { result: 'settled', passId };
   }
 
   /**

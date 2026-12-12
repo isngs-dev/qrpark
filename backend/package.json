@@ -8,7 +8,7 @@
     "start": "nest start",
     "start:dev": "nest start --watch",
     "start:prod": "node dist/main.js",
-    "test": "tsc -p tsconfig.json --outDir dist-test --incremental false && node --test --env-file-if-exists=.env \"dist-test/**/*.test.js\"",
+    "test": "tsc -p tsconfig.json --outDir dist-test --incremental false && node --test \"dist-test/**/*.test.js\"",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
     "seed:site": "node --env-file-if-exists=.env dist/seed-site.js",

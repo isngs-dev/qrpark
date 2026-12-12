@@ -44,13 +44,13 @@ cash or card, exit requires PAID.
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
 | `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation; a pass leaving), `ENTRY` (0010, PASS-3: a pass scanned in) |
 | `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND`; 0010 (PASS-3): `PASS_IN`, `PASS_INSIDE`, `PASS_CANCELLED`, `NOT_A_PASS` (ENTRY), `PASS_OUT`, `PASS_OUT_FLAGGED` (EXIT), `PASS_OK` (CHECK), `PASS_EXPIRED` (ENTRY, CHECK), `PASS_NEEDS_NEW_APP` (EXIT, CHECK: an old app's endpoint was sent a pass) |
-| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED`; 0011 (PASS-2): `PASS_LINK_SENT`, `PASS_LINK_REVOKED`, `PASS_ONLINE_PAID` |
+| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED`; 0011 (PASS-2): `PASS_LINK_SENT`, `PASS_LINK_REVOKED`, `PASS_ONLINE_PAID`; 0012 (PASS-2b): `PASS_RECEIPT_EMAIL_RESENT` |
 | `pass_period_status` | `UNPAID`, `PAID`, `IMPORTED` (0009, PASS-1; IMPORTED is PASS-IMPORT's). A pass's state is derived: CANCELLED; UNPAID (no paid or imported period); ACTIVE (one covers today's Lagos date); else EXPIRED |
 | `pass_token_reason` | `FIRST_PAYMENT`, `IMPORT`, `REPLACED` (0009; REPLACED is refused by the database) |
 | `stored_file_kind` | `PASS_RECEIPT` (0009) |
 | `pass_pay_link_revoke_reason` | `ADMIN`, `REPLACED`, `EMAIL_FAILED`, `CANCELLED` (0011, PASS-2): why a payment link stopped before it was used |
-| `email_kind` | `PASS_LINK` (0011, PASS-2) |
-| `email_status` | `SENDING`, `ACCEPTED`, `FAILED` (0011, PASS-2). SENDING with no answer after 2 minutes is shown "not sent" (derived, not stored) |
+| `email_kind` | `PASS_LINK` (0011, PASS-2); `PASS_RECEIPT` (0012, PASS-2b) |
+| `email_status` | `SENDING`, `ACCEPTED`, `FAILED` (0011, PASS-2); `DELIVERED`, `BOUNCED`, `DROPPED`, `DEFERRED` (SendGrid's signed events), `NOT_SENT` (email off when it was due) (0012, PASS-2b). SENDING with no answer after 2 minutes (a link) or 15 minutes (a receipt) is shown `NO_ANSWER`, "not sent" (derived, not stored) |
 | `pass_unmatched_exit` | `NO_OPEN_ENTRY`, `DUPLICATE_EXIT` (0010, PASS-3): an exit that matched no open visit; DUPLICATE_EXIT when the pass's last GATE exit was 2 minutes ago or less |
 
 ## Functions
@@ -448,9 +448,10 @@ Rules:
   (period, site, hash, creator, times) never changes; a used or revoked link
   never changes; the open hint only grows; never deleted.
 
-## email_message (PASS-2, 0011)
+## email_message (PASS-2, 0011; PASS-2b, 0012)
 
-One email the system sent or tried to send. Never the body, never the token.
+One email the system sent or tried to send. Never the address, the subject,
+the body or a token (the address is the pass's).
 
 | Column | Type | Null | Constraint / note |
 |---|---|---|---|
@@ -458,14 +459,18 @@ One email the system sent or tried to send. Never the body, never the token.
 | site_id | uuid | no | FK → site |
 | pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) |
 | pass_pay_link_id | uuid | yes | FK → pass_pay_link. `email_message_link_kind_check`: set if and only if `kind` is PASS_LINK |
+| payment_id | uuid | yes | 0012. FK → payment. `email_message_receipt_kind_check`: set if and only if `kind` is PASS_RECEIPT; on insert, a SUCCESS payment of a period of the row's own pass, on its site (`email_message_guard`) |
 | kind | email_kind | no | |
 | status | email_status | no | default SENDING |
 | provider_message_id | text | yes | The mail service's id, when it accepted it |
 | error_category | text | yes | A short category (`timeout`, `refused`, …), never the service's text |
-| attempts | integer | no | `email_message_attempts_check` ≥ 0 |
+| attempts | integer | no | `email_message_attempts_check` ≥ 0; never goes down (`email_message_guard`) |
+| last_event_at | timestamptz | yes | 0012. When SendGrid's last signed event for it arrived (database clock) |
 | created_at, updated_at | timestamptz | no | |
 
-Indexes: `(pass_id, created_at)`, `(pass_pay_link_id)`.
+Indexes: `(pass_id, created_at)`, `(pass_pay_link_id)`, `(payment_id)`.
+`email_message_guard` (0012): after insert, `site_id`, `pass_id`, `kind`,
+`pass_pay_link_id` and `payment_id` never change.
 
 ## pass_token (PASS-1)
 
@@ -571,3 +576,5 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0008_monnify_transfer` | TRANSFER-1 | `payment_method` gains ONLINE and TRANSFER; `audit_action` gains PAYMENT_ATTENTION_HANDLED; new `payment_attention_reason`; `site_setting.transfer_window_minutes` (default 15, CHECK 5–40); payment attention columns, FK and `payment_attention_idx`; `payment_provider_iff_card` replaced by `payment_provider_iff_not_cash`; `payment_method_provider_check`, `payment_online_unconfirmed_check`, `payment_transfer_confirmed_check`, `payment_attention_check` added; `payment_duplicate_check` widened to TRANSFER; `payment_guard` replaced (the method rule and the attention rules). Adds only: existing rows (CASH, and CARD on Paystack or Monnify) meet every new rule unchanged |
 | `0009_passes` | PASS-1 | Passes. New enums `pass_period_status`, `pass_token_reason`, `stored_file_kind`; `audit_action` and `payment_attention_reason` gain the PASS-1 values; functions `lagos_date`, `lagos_today`, `pass_period_end`; tables `customer_category`, `stored_file`, `pass`, `pass_period`, `pass_token` with their checks, indexes and guards; `payment.ticket_id` and `gate_id` nullable, `payment.pass_period_id` with the amount key, `payment_one_subject_check`, `payment_gate_iff_ticket_check`, one SUCCESS and one PENDING per pass period, `payment_pass_insert_guard`; `payment_one_pending_per_operator` rebuilt for ticket payments only; `payment_guard` replaced (`pass_period_id` never changes); `site_setting.pass_min_amount_kobo`. Adds only: existing rows (every payment has a ticket and a booth) meet every new rule unchanged |
 | `0010_pass_gates` | PASS-3 | Gates. `scan_kind` gains ENTRY; `scan_result` the pass results; `audit_action` PASS_VISIT_CLOSED; new enum `pass_unmatched_exit`; function `pass_valid_on`; table `pass_visit` with its checks, `pass_visit_one_open`, indexes and guards; `scan_event.pass_id` with its key and index; `scan_event_result_by_kind_check` and `scan_event_ticket_by_result_check` rebuilt (the same rule for ticket results), `scan_event_pass_by_result_check` added; `token_unique_across_tables` on `ticket` and `pass_token` (the migration stops if a token is already in both). New values are compared as text, so one file is enough. Adds only: existing scan rows meet the rebuilt checks unchanged |
+| `0011_pass_pay_link` | PASS-2a | Pass payment link. Table `pass_pay_link` (one live link per period, its guard; the 24-hour expiry set by the database); table `email_message`; `payment.pass_pay_link_id` with `payment_pass_link_check` and `payment_pass_online_guard`; `pass_period_guard` also freezes the amount while a link is live; enums `pass_pay_link_revoke_reason`, `email_kind`, `email_status`; `audit_action` PASS_LINK_SENT, PASS_LINK_REVOKED, PASS_ONLINE_PAID; `gate (id, site_id)` unique and the pass-visit gate keys with the site (a one-time check stops the migration if a visit's gate is of another site). Adds only |
+| `0012_pass_mail` | PASS-2b | Real mail. `email_kind` PASS_RECEIPT; `email_status` DELIVERED, BOUNCED, DROPPED, DEFERRED, NOT_SENT; `audit_action` PASS_RECEIPT_EMAIL_RESENT; `email_message.last_event_at`; `email_message.payment_id` with its key, index and `email_message_receipt_kind_check`; trigger `email_message_guard`. New values are compared as text inside the migration (a value added in a transaction cannot be used before it commits). Adds only: existing email rows meet the new rules unchanged |

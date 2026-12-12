@@ -567,7 +567,8 @@ test('PL18 MAIL_DELIVERY off: Send link is refused (409), no link and no email r
   }
   assert.doesNotThrow(() => assertMailConfig({}));
   assert.doesNotThrow(() => assertMailConfig({ MAIL_DELIVERY: 'off' }));
-  for (const value of ['sendgrid', 'sendgrid-sandbox', 'smtp', 'on']) assert.throws(() => assertMailConfig({ MAIL_DELIVERY: value }), /must be "off"/);
+  // PASS-2b: sendgrid and sendgrid-sandbox exist now (with their keys: pass-mail.lifecycle.test.ts M3). Was: both refused.
+  for (const value of ['smtp', 'on']) assert.throws(() => assertMailConfig({ MAIL_DELIVERY: value }), /MAIL_DELIVERY must be off, sendgrid-sandbox or sendgrid/);
   assert.throws(() => assertMailConfig({ PASS_PAY_URL: 'http://qrpark-api.example/pay' }), /https/);
 });
 
@@ -653,7 +654,9 @@ test('R1 crash between saving the link and sending it: after 2 minutes the pass 
   assert.equal(page.payLink.email.status, 'SENDING', 'within 2 minutes: still sending');
   await t.prisma.$executeRawUnsafe(`UPDATE email_message SET created_at = created_at - interval '3 minutes' WHERE pass_pay_link_id = $1::uuid`, link.id);
   page = (await admin('GET', `/admin/passes/${p.passId}`)).body;
-  assert.equal(page.payLink.email.status, 'NOT_SENT');
+  // PASS-2b: was NOT_SENT, which now means "email is off on this server".
+  assert.equal(page.payLink.email.status, 'NO_ANSWER');
+  assert.equal(page.emails.link.status, 'NO_ANSWER');
   assert.equal(page.payLink.state, 'LIVE');
   assert.equal(page.awaitingPayment.amountFrozen, true);
   assert.equal((await view(p.token)).body.state, 'LIVE', 'chosen: not revoked, so it still works');

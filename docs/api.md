@@ -102,6 +102,8 @@ is added without being listed there.
 | `POST /admin/passes/:id/sticker` | | yes | | | |
 | `POST /admin/passes/:id/periods/:periodId/link` | | yes | | | |
 | `POST /admin/passes/:id/periods/:periodId/link/revoke` | | yes | | | |
+| `POST /admin/passes/:id/periods/:periodId/receipt-email` | | yes | | | |
+| `POST /sendgrid/events` | signed | | | | |
 | `GET /pay`, `GET /pay.js`, `GET /pay.css` | yes | | | | |
 | `POST /pass-pay/view` | yes | | | | |
 | `POST /pass-pay/checkout` | yes | | | | |
@@ -887,10 +889,31 @@ The view. **404** for an unknown or malformed id. PASS-2: it also has
 `state`: `LIVE`, `EXPIRED` (not revoked: it still freezes the amount),
 `REVOKED` (`revokedReason` `ADMIN`, `REPLACED`, `EMAIL_FAILED` or
 `CANCELLED`), `USED` (the period was paid). `openCount` is a hint only: mail
-scanners open links too. `email.status`: `SENDING`, `ACCEPTED`, `FAILED`, or
-`NOT_SENT` (still SENDING 2 minutes after it was made, on the database
+scanners open links too. `email.status`: `SENDING`, `ACCEPTED`, `FAILED`,
+SendGrid's `DELIVERED`, `BOUNCED`, `DROPPED`, `DEFERRED` (PASS-2b), or
+`NO_ANSWER` (still SENDING 2 minutes after it was made, on the database
 clock: the server may have stopped before sending; the link stays usable
-until the admin revokes it or sends a new one).
+until the admin revokes it or sends a new one). PASS-2b: `NO_ANSWER` was
+called `NOT_SENT` in PASS-2a; `NOT_SENT` now means "email is off on this
+server".
+
+PASS-2b: the view also has `mailDelivery` (`off`, `sendgrid-sandbox` or
+`sendgrid`: this server's `MAIL_DELIVERY`) and `emails`, the latest link email
+and the latest receipt email of the pass:
+
+```json
+{ "link": { "status": "DELIVERED", "at", "attempts": 1, "error": null, "periodId", "periodSeq": 1 },
+  "receipt": { "status": "FAILED", "at", "attempts": 5, "error": "unreachable", "periodId", "periodSeq": 1,
+               "resendable": true } }
+```
+
+Each is `null` when none was made. `status` as above, plus `NOT_SENT` (email
+off when it was due). A receipt still SENDING 15 minutes after it was made is
+`NO_ANSWER` (its job was lost). `resendable`: the receipt FAILED, BOUNCED,
+DROPPED, was NOT_SENT, or is NO_ANSWER. `error` is a short fixed category
+(`timeout`, `unreachable`, `refused-key`, `refused-request`, `too-large`,
+`rate-limited`, `sendgrid-error`, `refused`, `mail-off`, `replaced`), never
+SendGrid's own text.
 
 #### `POST /admin/passes` → 201
 
@@ -987,12 +1010,70 @@ The email (plain text and HTML): from the market's name at
 "Hello <first name>", the amount, the duration, the masked plate, and the
 link `PASS_PAY_URL#<token>`. Never the QR, the phone or "E-Parking".
 
+PASS-2b: with `MAIL_DELIVERY` `sendgrid-sandbox` or `sendgrid` the email goes
+through SendGrid's v3 Mail Send API (one HTTPS POST to
+`https://api.sendgrid.com/v3/mail/send`; 202 = accepted). Every message turns
+click, open, subscription and Google Analytics tracking off in the message
+itself and carries `custom_args: { m: <email row id> }`; `sendgrid-sandbox`
+sets SendGrid's `mail_settings.sandbox_mode` (checked, never delivered). A
+refusal is told to the admin in plain words ("SendGrid refused our key",
+"SendGrid could not be reached", …), never in SendGrid's own text.
+
 #### `POST /admin/passes/:id/periods/:periodId/link/revoke` → 200 (PASS-2)
 
 `{ "note": "wrong amount" }` (optional, at most 200 characters). The
 period's link that is not revoked and not used (an expired one included)
 stops at once. Audited `PASS_LINK_REVOKED` `{ plate, periodSeq, reason:
 "ADMIN", note }`. **409** if there is none. Returns the view.
+
+#### `POST /admin/passes/:id/periods/:periodId/receipt-email` → 201 (PASS-2b)
+
+No body. "Send receipt again": for the period's online payment (CARD or
+TRANSFER) whose latest receipt email FAILED, BOUNCED, DROPPED, was NOT_SENT,
+or is NO_ANSWER. A new email row SENDING (an older one still SENDING is closed
+FAILED `replaced`), audited `PASS_RECEIPT_EMAIL_RESENT` `{ plate, periodSeq }`,
+then queued. Returns the view. **409**: email off on this server, the pass has
+no email, the period was not paid online, or the receipt is sent or still
+being sent. **404**: unknown pass or period.
+
+#### The receipt email (PASS-2b)
+
+When Monnify's verify answer makes a period PAID through its link, the SAME
+transaction saves an email row `PASS_RECEIPT` for the payment: `SENDING`, or
+`NOT_SENT` when email is off (nothing is sent). After the commit one job goes
+to the BullMQ queue `mail`. The job holds only `{ paymentId }`; the message is
+rebuilt from the database when it is sent. 5 attempts, exponential backoff
+from 30 s; after the 5th failure the row is `FAILED` and the pass page shows
+"Receipt email not sent" with **Send receipt again**. Not for cash.
+
+The email: from the market's name at `MAIL_FROM_ADDRESS`, subject "Your
+parking pass receipt — <market>", "Hello <first name>", "We have received
+your payment. Thank you.", the vehicle, the amount paid, card or bank transfer
+and the time (Lagos), our reference, the dates the pass is valid, and the
+market's name and contact line. Never the QR, a link or a token.
+
+## SendGrid events (PASS-2b, public, signed)
+
+### `POST /sendgrid/events` → 200
+
+SendGrid's Signed Event Webhook. At most 120 calls a minute per address, then
+**429**. Before anything in the body is read, the ECDSA signature
+(`X-Twilio-Email-Event-Webhook-Signature`, base64 DER) over the timestamp
+(`X-Twilio-Email-Event-Webhook-Timestamp`) followed by the raw body bytes is
+checked with `SENDGRID_EVENT_PUBLIC_KEY` (SendGrid's P-256 verification key,
+base64). No key configured, no or a bad signature, an altered body, or a
+timestamp more than 10 minutes old or 1 minute ahead → **401**, nothing
+changes. A body that is not JSON → **400** from the body parser, nothing
+changes.
+
+Each event names our email row by `m` (we send `custom_args: { m: <id> }`):
+`delivered` → DELIVERED, `bounce` → BOUNCED, `dropped` → DROPPED,
+`deferred` → DEFERRED, `spamreport` → DELIVERED (and a warning log). A
+status only moves to one of equal or higher rank (DEFERRED < DELIVERED <
+BOUNCED, DROPPED), so late or out-of-order events never undo a later one;
+`last_event_at` is set on the database clock. Other events, unknown ids and
+malformed entries are ignored. The address and the other fields are never
+stored or logged. Response `{ "ok": true, "applied": n }`.
 
 ## Pass payment page (PASS-2, public)
 
@@ -1540,6 +1621,7 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `PASS_LINK_SENT` | plate, periodSeq, amountKobo, expiresAt, replaced (PASS-2; **never** the link's token or its hash) |
 | `PASS_LINK_REVOKED` | plate, periodSeq, reason (`ADMIN`, `EMAIL_FAILED` or `CANCELLED`), note |
 | `PASS_ONLINE_PAID` | plate, periodSeq, amountKobo, method, reference, startDate, endDate |
+| `PASS_RECEIPT_EMAIL_RESENT` | plate, periodSeq (PASS-2b; never the address or the text) |
 
 CSV columns: `Time (Lagos), Action, By, Details` (the allowed fields as
 `field: value; field: from -> to`).

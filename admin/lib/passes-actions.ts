@@ -228,6 +228,17 @@ export async function revokePayLink(_p: ActionState, form: FormData): Promise<Ac
   return { saved: 'Link revoked: it no longer opens anything. The amount can be changed if no payment was ever started.' };
 }
 
+/** PASS-2b: "Send receipt again" (the receipt FAILED, bounced, was dropped, not sent, or got no answer). Audited by the backend. */
+export async function resendReceipt(_p: ActionState, form: FormData): Promise<ActionState> {
+  const passId = text(form, 'passId');
+  const periodId = text(form, 'periodId');
+  if (!isId(passId) || !isId(periodId)) return { error: 'Unknown pass.' };
+  const result = await api(`/admin/passes/${passId}/periods/${periodId}/receipt-email`, { method: 'POST', body: {} });
+  if (!result.ok) return { error: result.message };
+  refresh(passId);
+  return { saved: 'Receipt email queued again.' };
+}
+
 export async function cancelPass(_p: ActionState, form: FormData): Promise<ActionState> {
   const passId = text(form, 'passId');
   if (!isId(passId)) return { error: 'Unknown pass.' };

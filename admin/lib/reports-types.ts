@@ -298,4 +298,5 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   PASS_LINK_SENT: 'Pass payment link sent',
   PASS_LINK_REVOKED: 'Pass payment link revoked',
   PASS_ONLINE_PAID: 'Pass paid online (confirmed by Monnify)',
+  PASS_RECEIPT_EMAIL_RESENT: 'Pass receipt email sent again',
 };

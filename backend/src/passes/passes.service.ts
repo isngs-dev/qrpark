@@ -17,6 +17,8 @@ import { newPaymentReference } from '../tickets/ticket-codes';
 import { ReceiptStore } from './receipt-store';
 import { markPassPeriodPaid } from './pass-paid';
 import { EMAIL_ANSWER_MINUTES } from './pass-links';
+import { mailDelivery } from '../mail/mail.service';
+import { RECEIPT_ANSWER_MINUTES, RECEIPT_RESENDABLE } from '../mail/receipt-mail.service';
 import {
   RECEIPT_MAX_BYTES,
   assertPassAmount,
@@ -368,7 +370,48 @@ export class PassesService {
     const row = await this.prisma.pass.findFirst({ where: { id, siteId }, select: PASS_FULL });
     if (!row) throw new NotFoundException('Unknown pass');
     const v = this.view(row, await this.today());
-    return { ...v, payLink: v.awaitingPayment ? await this.payLink(v.awaitingPayment.periodId) : null };
+    return {
+      ...v,
+      payLink: v.awaitingPayment ? await this.payLink(v.awaitingPayment.periodId) : null,
+      emails: await this.emails(id),
+      // PASS-2b: "off" -> the portal says email is off on this server.
+      mailDelivery: mailDelivery(process.env),
+    };
+  }
+
+  /**
+   * PASS-2b: the latest link email and the latest receipt email of the pass,
+   * each with its status and time (plan section 7.5). Derived, never stored:
+   *   NO_ANSWER  a link email still SENDING after EMAIL_ANSWER_MINUTES, or a
+   *              receipt still SENDING after RECEIPT_ANSWER_MINUTES (the job
+   *              was lost): shown "not sent".
+   * A receipt may be sent again (resendable) when FAILED, BOUNCED, DROPPED,
+   * NOT_SENT or NO_ANSWER; the period named is the one its payment paid.
+   */
+  private async emails(passId: string) {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ kind: string; status: string; at: Date; attempts: number; error: string | null; stale: boolean; period_id: string | null; period_seq: number | null }>
+    >`
+      SELECT DISTINCT ON (m.kind) m.kind::text AS kind, m.status::text AS status, m.updated_at AS at, m.attempts,
+             m.error_category AS error,
+             (m.created_at < now() - make_interval(mins => CASE WHEN m.kind::text = 'PASS_LINK' THEN ${EMAIL_ANSWER_MINUTES}::int ELSE ${RECEIPT_ANSWER_MINUTES}::int END)) AS stale,
+             COALESCE(lp.id, pp.id)::text AS period_id, COALESCE(lp.seq, pp.seq) AS period_seq
+        FROM email_message m
+        LEFT JOIN pass_pay_link l ON l.id = m.pass_pay_link_id
+        LEFT JOIN pass_period lp ON lp.id = l.pass_period_id
+        LEFT JOIN payment pm ON pm.id = m.payment_id
+        LEFT JOIN pass_period pp ON pp.id = pm.pass_period_id
+       WHERE m.pass_id = ${passId}::uuid
+       ORDER BY m.kind, m.created_at DESC`;
+    const shape = (r: (typeof rows)[number] | undefined) => {
+      if (!r) return null;
+      const status = r.status === 'SENDING' && r.stale ? 'NO_ANSWER' : r.status;
+      return { status, at: r.at, attempts: r.attempts, error: r.error, periodId: r.period_id, periodSeq: r.period_seq };
+    };
+    const link = shape(rows.find((r) => r.kind === 'PASS_LINK'));
+    const receipt = shape(rows.find((r) => r.kind === 'PASS_RECEIPT'));
+    const resendable = [...RECEIPT_RESENDABLE, 'NO_ANSWER'] as string[];
+    return { link, receipt: receipt ? { ...receipt, resendable: resendable.includes(receipt.status) } : null };
   }
 
   /**
@@ -402,7 +445,8 @@ export class PassesService {
        LIMIT 1`;
     if (!l) return null;
     const state = l.used_at ? 'USED' : l.revoked_at ? 'REVOKED' : l.expired ? 'EXPIRED' : 'LIVE';
-    const emailStatus = l.e_status === 'SENDING' && l.e_stale ? 'NOT_SENT' : l.e_status;
+    // PASS-2b: was NOT_SENT; NOT_SENT now means "email is off on this server".
+    const emailStatus = l.e_status === 'SENDING' && l.e_stale ? 'NO_ANSWER' : l.e_status;
     return {
       state,
       createdAt: l.created_at,

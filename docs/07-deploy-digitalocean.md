@@ -320,6 +320,97 @@ Monnify dashboard, Developers → Webhook URLs → Transaction Completion =
 `MONNIFY_WEBHOOK_IPS=35.242.133.146` (the address in Monnify's docs). A webhook
 never marks a payment paid by itself: it only triggers a verify.
 
+## 10c. Pass emails through SendGrid (PASS-2b) — *not run yet*
+
+Pass payment links and pass receipts are emailed from
+`passes@gsds.com.ng` through SendGrid's v3 Mail Send API (one HTTPS POST from
+the api; no SendGrid library). The sender **name** is the site's receipt
+organisation name (else its display name), edited in the portal; never
+"E-Parking". Email is **off** until you turn it on: with `MAIL_DELIVERY=off`
+nothing is sent, Send link answers "Email is turned off on this server", and a
+receipt is recorded "email is off on this server".
+
+**The five names** (values only in `/opt/qrpark/.env`; compose.prod.yml passes
+each through as `${NAME:-}`, never a value):
+
+| Name | When | Value |
+|---|---|---|
+| `MAIL_DELIVERY` | always (default `off`) | `off`, `sendgrid-sandbox` (SendGrid checks each message and never delivers it), or `sendgrid` (delivered). Anything else stops the api. |
+| `SENDGRID_API_KEY` | not `off` | A **restricted** key, Mail Send only. Hidden prompt. |
+| `MAIL_FROM_ADDRESS` | not `off` | `passes@gsds.com.ng` |
+| `PASS_PAY_URL` | not `off` | `https://qrpark-api.gsds.com.ng/pay`: must be exactly `https://<API_HOST>/pay`, or the api does not start |
+| `SENDGRID_EVENT_PUBLIC_KEY` | for delivery and bounce status | The Signed Event Webhook's verification key (base64). Without it every event is refused (401) and emails stay "sent, waiting for delivery". |
+
+The api refuses to start when `MAIL_DELIVERY` is not `off` and the key, the
+from-address or `PASS_PAY_URL` is missing, or `PASS_PAY_URL` is not https on
+`API_HOST`. It calls only `https://api.sendgrid.com`.
+
+**Check the existing DNS first. Add records; never replace or delete one.**
+`gsds.com.ng` already carries the company's own mail (MX, SPF, maybe DKIM
+and DMARC). Before adding anything, in GoDaddy → DNS, write down every
+existing `MX`, `TXT` (especially one starting `v=spf1`), `_dmarc` and
+`_domainkey` record. SendGrid's records are new CNAMEs under their own names
+and do not touch the company's mail. **If a `_dmarc` record already exists,
+leave it as it is** (do not add a second one: two DMARC records break DMARC).
+Never edit the root `v=spf1` record for SendGrid: the `em####` CNAME handles
+SendGrid's SPF on its own name.
+
+**Domain authentication** (in SendGrid and GoDaddy; you do this, not the
+server):
+
+1. SendGrid → Settings → Sender Authentication → **Authenticate Your Domain**.
+   DNS host: GoDaddy. Domain: `gsds.com.ng` (or the subdomain agreed).
+   **Link branding: No.**
+2. SendGrid shows 3 CNAME records: `em####`, `s1._domainkey` and
+   `s2._domainkey`. **Add** them in GoDaddy → DNS (after the check above),
+   then press **Verify** in SendGrid. They provide SPF (through the `em`
+   subdomain's return path) and DKIM.
+3. Only if there is **no** `_dmarc` record yet: add a TXT record `_dmarc` with
+   `v=DMARC1; p=none; rua=mailto:<your address>`. Tighten to `quarantine`
+   later.
+4. Settings → **Tracking**: **Click Tracking OFF** and **Open Tracking OFF**
+   account-wide. The api also turns click, open, subscription and Google
+   Analytics tracking off in every message (`tracking_settings`), so a
+   dashboard change can never rewrite the payment link.
+5. Settings → API Keys → Create → **Restricted Access**: Mail Send = Full
+   Access, nothing else.
+6. Settings → Mail Settings → **Event Webhook**:
+   - Post URL `https://qrpark-api.gsds.com.ng/sendgrid/events`;
+   - events: Delivered, Bounced, Dropped, Deferred, Spam Reports;
+   - **Signed Event Webhook: on**; copy the verification key.
+
+**Into `.env`** (the keys at a hidden prompt; nothing appears on screen):
+
+```bash
+cd /opt/qrpark
+grep -q '^MAIL_DELIVERY=' .env || echo 'MAIL_DELIVERY=off' >> .env
+grep -q '^MAIL_FROM_ADDRESS=' .env || echo 'MAIL_FROM_ADDRESS=passes@gsds.com.ng' >> .env
+grep -q '^PASS_PAY_URL=' .env || echo 'PASS_PAY_URL=https://qrpark-api.gsds.com.ng/pay' >> .env
+read -r -s -p "SendGrid restricted API key (Mail Send only): " v && echo && echo "SENDGRID_API_KEY=$v" >> .env; unset v
+read -r -s -p "SendGrid Event Webhook verification key: " v && echo && echo "SENDGRID_EVENT_PUBLIC_KEY=$v" >> .env; unset v
+grep -c '^SENDGRID_API_KEY=SG\.' .env             # must print 1 (counts only; never print the line)
+grep -c '^SENDGRID_EVENT_PUBLIC_KEY=MFkw' .env    # must print 1: a P-256 key in base64 starts MFkw
+```
+
+**Turn it on**, one step at a time, each checked before the next:
+
+1. `sed -i 's/^MAIL_DELIVERY=.*/MAIL_DELIVERY=sendgrid-sandbox/' .env`, then
+   `docker compose -f compose.prod.yml up -d api`. The log shows a clean
+   start. A test pass's Send link answers "sent"; nothing arrives (sandbox).
+2. `MAIL_DELIVERY=sendgrid` the same way. Then the owner's inbox test
+   (`.evidence/PASS-2-plan.md` §11): the link arrives in the inbox with the
+   market's name, opens `/pay`, the payment is confirmed and the receipt
+   arrives; a non-existent address shows "bounced" on the pass page.
+
+**Turn it off:** `MAIL_DELIVERY=off` and `up -d api`. Links already sent keep
+working until they expire or are revoked; receipts due while off are recorded
+"email is off on this server" and can be sent again once it is on.
+
+**Never** paste a link, the key or a log line holding an address into chat or
+a ticket. Check the logs for a token with the first 8 characters only, typed
+by hand: `docker compose -f compose.prod.yml logs api | grep -c <8 characters>`
+→ 0.
+
 ## 11. Backups — *not run yet on the server (proved locally)*
 
 ```bash
@@ -368,35 +459,93 @@ then (PASS-1) put the receipts back from the archive of the same stamp:
 start the api and portal, check `/health` and the portal's dashboard, and open
 one pass's receipt in the portal.
 
-## 12. Updating and rolling back — *not run yet*
+## 12. Updating and rolling back
 
-**Update** to the newest commit on `main`:
+The order below is the one that worked on 2026-12-10 (DEPLOY-2: 8da2357 →
+cd2b41c; reviewed form and expected output in `.evidence/DEPLOY-2-plan.md`).
+`<NEW>` is the reviewed commit, never a moving `origin/main`; `<OLD>` is the
+running one (`tail -1 ~/deployed-tags.log`). The `deploy` user has no usable
+sudo, so the backup runs the script directly (the same script the
+`qrpark-backup` service runs, with its defaults).
 
-```bash
-cd /opt/qrpark
-git fetch origin && git checkout --detach origin/main
-TAG=$(git rev-parse --short HEAD)
-sed -i "s/^QRPARK_TAG=.*/QRPARK_TAG=$TAG/" .env
-sudo systemctl start qrpark-backup.service          # a backup before every update
-docker compose -f compose.prod.yml build
-docker compose -f compose.prod.yml up -d            # runs migrate first, then the new api
-echo "$(date -u +%FT%TZ) $TAG" >> ~/deployed-tags.log
-```
+**Update.** Steps 1–4 run while the old release is serving.
 
-**Roll back** to the previous release (its images are still on the server):
+1. Pre-checks: `/health` OK; `df -h /` has room; the `<OLD>` images are
+   present (`docker image ls qrpark-api`, `qrpark-portal`) for a rollback.
+2. Build the new images from a clean copy of the commit:
+   ```bash
+   cd /opt/qrpark && git fetch origin
+   rm -rf /tmp/qrpark-<NEW> && mkdir /tmp/qrpark-<NEW> && git archive <NEW> | tar -x -C /tmp/qrpark-<NEW>
+   docker build -t qrpark-api:<NEW> /tmp/qrpark-<NEW>/backend
+   docker build -t qrpark-portal:<NEW> /tmp/qrpark-<NEW>/admin
+   ```
+3. Dry-run the migrations **on a copy** with the new image:
+   ```bash
+   docker compose -f compose.prod.yml exec -T postgres sh -c 'dropdb -U qrpark --if-exists qrpark_dryrun && createdb -U qrpark qrpark_dryrun && pg_dump -U qrpark -d qrpark -Fc | pg_restore -U qrpark -d qrpark_dryrun --no-owner'
+   QRPARK_TAG=<NEW> docker compose -f compose.prod.yml run --rm --no-deps --entrypoint sh migrate -c 'DATABASE_URL="${DATABASE_URL%/qrpark}/qrpark_dryrun" exec npx --no-install prisma migrate deploy'
+   docker compose -f compose.prod.yml exec -T postgres dropdb -U qrpark qrpark_dryrun
+   ```
+   Stop if it fails: nothing live has changed.
+4. Add any new `.env` names the release needs (hidden prompt for secrets).
+5. **Downtime starts.** Stop the api and portal, and check no payment is
+   PENDING (else start them again and wait):
+   ```bash
+   docker compose -f compose.prod.yml stop api portal
+   docker compose -f compose.prod.yml exec -T postgres psql -U qrpark -d qrpark -Atc "SELECT count(*) FROM payment WHERE status = 'PENDING'"
+   ```
+6. Back up **before** the checkout, with the **running release's** script,
+   run directly:
+   ```bash
+   /opt/qrpark/deploy/backup.sh && ls -lt /var/backups/qrpark | head -3
+   ls -t /var/backups/qrpark/qrpark-*.dump | head -1 | tee ~/predeploy-dump.txt
+   /opt/qrpark/deploy/restore-check.sh
+   ```
+   The restore check must say every row count matches (the api is stopped).
+   Copy the dump off the server (§11) before going on.
+7. Check out and migrate:
+   ```bash
+   git checkout --detach <NEW> && git rev-parse --short HEAD
+   sed -i 's/^QRPARK_TAG=.*/QRPARK_TAG=<NEW>/' .env
+   docker compose -f compose.prod.yml config --quiet && echo config ok
+   docker compose -f compose.prod.yml up --no-deps --exit-code-from migrate migrate; echo "exit=$?"
+   ```
+   `exit=0` or roll back.
+8. Start the api, then the portal, then the rest:
+   ```bash
+   docker compose -f compose.prod.yml up -d api && sleep 30 && docker compose -f compose.prod.yml ps api      # (healthy): downtime ends
+   docker compose -f compose.prod.yml up -d portal && sleep 30 && docker compose -f compose.prod.yml ps portal
+   docker compose -f compose.prod.yml up -d
+   echo "$(date -u +%FT%TZ) <NEW>" >> ~/deployed-tags.log
+   ```
+9. Smoke test (the release's plan).
+10. A new backup with the **new** script, and the restore check again; then
+    `rm -rf /tmp/qrpark-<NEW>`:
+    ```bash
+    /opt/qrpark/deploy/backup.sh && /opt/qrpark/deploy/restore-check.sh
+    ```
 
-```bash
-cd /opt/qrpark
-PREV=<the tag before, from ~/deployed-tags.log>
-git checkout --detach "$PREV"
-sed -i "s/^QRPARK_TAG=.*/QRPARK_TAG=$PREV/" .env
-docker compose -f compose.prod.yml up -d api portal caddy
-```
+**Roll back** (the `<OLD>` images are still on the server):
 
-Migrations only go forward. If the release being rolled back added a
-migration, the older code may not run on the newer database: restore the
-backup taken before the update (step 11) instead, and accept that data written
-since then is lost. Remove old images now and then with `docker image prune`.
+- **Code only**, when the release's plan says its migrations are additive and
+  the old code runs on them (rehearsed for that release), and after the
+  plan's warnings are handled:
+  ```bash
+  git checkout --detach <OLD>
+  sed -i 's/^QRPARK_TAG=.*/QRPARK_TAG=<OLD>/' .env
+  docker compose -f compose.prod.yml up -d api portal
+  echo "$(date -u +%FT%TZ) <OLD> (rollback)" >> ~/deployed-tags.log
+  ```
+- **Full restore**, otherwise: put the old APKs back on the devices if the
+  release changed them; stop the api and portal; keep the abandoned database
+  (`pg_dump` to `failed-deploy-<NEW>-<stamp>.dump`); drop and recreate
+  `qrpark`; `pg_restore` the dump named in `~/predeploy-dump.txt` (and its
+  receipts archive, §11); check out `<OLD>` and set `QRPARK_TAG`; `up -d api
+  portal`; `restore-check.sh <that dump>`. Data written after the dump is lost
+  from the live database (it stays in the failed-deploy dump).
+
+Migrations only go forward. Remove old images now and then with
+`docker image prune`, never the `<OLD>` ones before the next release is
+settled.
 
 ## 13. Logs — *not run yet*
 

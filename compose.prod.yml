@@ -90,6 +90,16 @@ services:
       MONNIFY_CONTRACT_CODE: ${MONNIFY_CONTRACT_CODE:-}
       MONNIFY_REDIRECT_URL: ${MONNIFY_REDIRECT_URL:-}
       MONNIFY_WEBHOOK_IPS: ${MONNIFY_WEBHOOK_IPS:-}
+      # PASS-2b: mail (docs/07, "SendGrid"). off until the sending domain is
+      # authenticated; the key and the event key are typed into .env at a
+      # hidden prompt and passed through here, never written as a value.
+      MAIL_DELIVERY: ${MAIL_DELIVERY:-off}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
+      MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
+      SENDGRID_EVENT_PUBLIC_KEY: ${SENDGRID_EVENT_PUBLIC_KEY:-}
+      PASS_PAY_URL: ${PASS_PAY_URL:-}
+      # Checked against PASS_PAY_URL at start (https on our own API host).
+      API_HOST: ${API_HOST}
       # PASS-1: pass receipt images, on a private volume mounted only here;
       # deploy/backup.sh archives it with every database dump.
       RECEIPTS_DIR: /data/receipts

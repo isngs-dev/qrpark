@@ -193,8 +193,9 @@ As built (PASS-3, 2026-12-09):
 ## Still to be decided
 
 - Email: SendGrid from passes@gsds.com.ng (decided 2026-12-11); the domain's
-  authentication and DNS and the account holder are PASS-2b. PASS-2a runs
-  with email off.
+  authentication and DNS and the account holder are still open: PASS-2b's
+  code is ready (docs/07 §10c) and runs with email off until they are
+  settled.
 - The data available for importing existing pass users.
 - Retention of pass personal data and receipt images; the NDPA privacy notice.
 - WhatsApp reminders: business account and approved templates; email first.

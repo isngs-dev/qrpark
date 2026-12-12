@@ -245,9 +245,16 @@ PASS-2 (payment link), PASS-4.
   refuses it the link is revoked at once. If it has no answer within 2 minutes
   (the server may have stopped before sending), the pass page shows "not sent"
   and the link stays usable until the admin revokes it or sends a new one.
-  Mail goes from passes@gsds.com.ng through SendGrid (PASS-2b, click and open
-  tracking off); `MAIL_DELIVERY` is `off` by default, the only value PASS-2a
-  accepts. The QR is never emailed; a receipt is (PASS-2b).
+  Mail goes from passes@gsds.com.ng through SendGrid's Mail Send API (PASS-2b):
+  `MAIL_DELIVERY` is `off` (default: nothing sent), `sendgrid-sandbox` or
+  `sendgrid`; click and open tracking are off in every message. The QR is
+  never emailed. A receipt is, for a period paid through its link: queued with
+  only the payment id, rebuilt from the database, 5 attempts, then "Receipt
+  email not sent" and an admin's "Send receipt again" (audited). Delivery and
+  bounces come only from SendGrid's signed Event Webhook, checked before the
+  body is read. No test or rehearsal reads backend/.env or a real key, and
+  none calls SendGrid or Monnify for real; the mail transport refuses to in a
+  test run.
 
 ### Money
 
@@ -496,7 +503,7 @@ If a sprint needs one of these, stop and ask:
 - Whether the Paystack test webhook can be shared with eparking's test setup
 - Passes: the sending domain's authentication and DNS for passes@gsds.com.ng
   (records added, never replaced) and who holds the SendGrid account (blocks
-  PASS-2b); the data and columns for importing existing pass users
+  turning email on; PASS-2b's code ships with `MAIL_DELIVERY=off`); the data and columns for importing existing pass users
   (PASS-IMPORT); retention of pass personal data and receipt images, and the
   NDPA privacy notice (test emails go without it; it is added before
   go-live); the sticker's printer, size and material
