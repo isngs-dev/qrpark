@@ -5,7 +5,8 @@ import { SiteService } from '../site.service';
 import { GatewayRegistry } from '../gateways/payment-gateway';
 import { amountMatches, paystackPaidAt, windowExpired } from '../paystack/verdicts';
 import { ATTENTION_TEXT, monnifyAttention, monnifyConfirmedMethod, monnifyPaid, monnifyStorable } from '../monnify/verdicts';
-import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from '../jobs/verify-schedule';
+import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES, PASS_ONLINE_WINDOW_MINUTES, PAYSTACK_PASS_LATE_HOURS } from '../jobs/verify-schedule';
+import { paystackPassAttention, paystackPassMethod, paystackPassPaid } from '../paystack/pass-verdicts';
 import { AuditService } from '../audit/audit.service';
 import { ReceiptMailService } from '../mail/receipt-mail.service';
 import { markPassPeriodPaid } from '../passes/pass-paid';
@@ -51,11 +52,31 @@ type Verdict = { ok: true; method: 'CARD' | 'TRANSFER' } | { ok: false; result: 
 
 /**
  * PASS-2: the payments the gateway paths (verify, late check, sweep,
- * attention) handle: every ticket payment, and a pass payment made through
- * Monnify (a pass link's). A pass CASH payment has no provider and is never
+ * attention) handle: every ticket payment, and a pass payment made through a
+ * gateway (PASS-2c: Monnify or Paystack, the one PAYMENT_PROVIDER named when
+ * its checkout opened). A pass CASH payment has no provider and is never
  * among them.
  */
-export const GATEWAY_PAYMENTS = { OR: [{ ticketId: { not: null } }, { passPeriodId: { not: null }, provider: 'MONNIFY' as const }] };
+export const GATEWAY_PAYMENTS = { OR: [{ ticketId: { not: null } }, { passPeriodId: { not: null }, provider: { not: null } }] };
+
+/** PASS-2c: the attention list takes Monnify payments, and Paystack PASS payments (the database says the same: 0013). */
+const ATTENTION_PAYMENTS = { OR: [{ provider: 'MONNIFY' as const }, { provider: 'PAYSTACK' as const, passPeriodId: { not: null } }] };
+
+/** The attention text in the log, naming the payment's own gateway. */
+function attentionText(reason: keyof typeof ATTENTION_TEXT, provider: PaymentProvider | null): string {
+  const text = ATTENTION_TEXT[reason];
+  return provider === 'PAYSTACK' ? text.replace(/Monnify/g, 'Paystack').replace(/the ticket fee/g, 'the amount due') : text;
+}
+
+const gatewayName = (provider: PaymentProvider | null) => (provider === 'MONNIFY' ? 'Monnify' : 'Paystack');
+
+/**
+ * PASS-2c: the mark the settlement adds to Paystack's stored answer when a PASS payment is confirmed
+ * from Paystack's verify answer. The database (0013, payment_pass_online_guard) takes a Paystack pass
+ * payment to SUCCESS or DUPLICATE only with it, so code that settles from a webhook body (the release
+ * before PASS-2c, after a code-only rollback) cannot settle one.
+ */
+export const PASS_VERIFY_MARK = 'qrpark_confirmed_by';
 
 /** What is kept of Paystack's payload. The reusable card authorization code is dropped. */
 function storable(payload: Record<string, unknown>): Prisma.InputJsonValue {
@@ -82,6 +103,15 @@ export class SettlementService {
     return provider === 'MONNIFY'
       ? { gatewayEvent: monnifyStorable(data) as Prisma.InputJsonValue }
       : { paystackPaidAt: paystackPaidAt(data), paystackEvent: storable(data) };
+  }
+
+  /** A pass payment's stored answer: as answerColumns, and Paystack's marked as confirmed by its verify answer (0013). */
+  private passAnswerColumns(provider: PaymentProvider, data: Record<string, unknown>, source: 'webhook' | 'verify') {
+    if (provider !== 'PAYSTACK') return this.answerColumns(provider, data);
+    const kept = storable(data) as Record<string, unknown>;
+    delete kept[PASS_VERIFY_MARK];
+    if (source === 'verify') kept[PASS_VERIFY_MARK] = 'verify';
+    return { paystackPaidAt: paystackPaidAt(data), paystackEvent: kept as Prisma.InputJsonValue };
   }
 
   /**
@@ -211,8 +241,12 @@ export class SettlementService {
       this.logger.error(`WRONG_PROVIDER for ${reference} via ${source}: an answer from ${provider} for a ${payment.provider} payment. Ignored.`);
       return { ok: false, result: 'wrong-provider' };
     }
-    if (provider === 'MONNIFY' && source !== 'verify') {
-      this.logger.error(`WRONG_SOURCE for ${reference}: a Monnify payment settles only from its verify answer. Ignored.`);
+    // PASS-2c: a PASS payment settles only from its gateway's verify answer, whatever the gateway.
+    const isPass = payment.passPeriodId !== null;
+    if ((provider === 'MONNIFY' || isPass) && source !== 'verify') {
+      this.logger.error(
+        `WRONG_SOURCE for ${reference}: a ${isPass ? 'pass' : 'Monnify'} payment settles only from its verify answer. Ignored.`,
+      );
       return { ok: false, result: 'wrong-source' };
     }
     if (payment.attentionReason !== null) {
@@ -222,9 +256,11 @@ export class SettlementService {
       );
       return { ok: false, result: 'attention' };
     }
-    const confirmed = provider === 'MONNIFY' ? monnifyPaid(payment, data) : amountMatches(payment, data);
-    if (provider === 'MONNIFY' && !confirmed) {
-      const flagged = monnifyAttention(payment, data);
+    // PASS-2c: a Paystack PASS payment has its own rule (pass-verdicts.ts); a Paystack ticket keeps amountMatches.
+    const confirmed =
+      provider === 'MONNIFY' ? monnifyPaid(payment, data) : isPass ? paystackPassPaid(payment, data) : amountMatches(payment, data);
+    if (!confirmed) {
+      const flagged = provider === 'MONNIFY' ? monnifyAttention(payment, data) : isPass ? paystackPassAttention(payment, data) : null;
       if (flagged) await this.writeAttention(tx, payment, flagged);
     }
     if (!confirmed) {
@@ -240,6 +276,14 @@ export class SettlementService {
       const fromAnswer = monnifyConfirmedMethod(payment.method, data);
       if (fromAnswer === null) {
         await this.writeAttention(tx, payment, monnifyAttention(payment, data) ?? { reason: 'UNEXPECTED_METHOD', amountPaidKobo: null });
+        return { ok: false, result: 'unexpected-method' };
+      }
+      method = fromAnswer;
+    } else if (isPass) {
+      // PASS-2c: Paystack's own channel in the verify answer; one we did not offer is never PAID.
+      const fromAnswer = paystackPassMethod(data);
+      if (fromAnswer === null) {
+        await this.writeAttention(tx, payment, paystackPassAttention(payment, data) ?? { reason: 'UNEXPECTED_METHOD', amountPaidKobo: null });
         return { ok: false, result: 'unexpected-method' };
       }
       method = fromAnswer;
@@ -297,21 +341,21 @@ export class SettlementService {
       return { result: 'attention' };
     }
     if (period.status !== 'UNPAID') {
-      await tx.payment.update({ where: { id: paymentId }, data: { status: 'DUPLICATE', method, ...this.answerColumns(provider, data) } });
+      await tx.payment.update({ where: { id: paymentId }, data: { status: 'DUPLICATE', method, ...this.passAnswerColumns(provider, data, source) } });
       this.logger.error(
-        `DOUBLE_PAYMENT for ${reference} via ${source}: Monnify confirmed a payment for pass ${passId} period ` +
-          `${target.passPeriod.seq}, which was already paid. Recorded as DUPLICATE; refund it in the Monnify dashboard.`,
+        `DOUBLE_PAYMENT for ${reference} via ${source}: ${gatewayName(provider)} confirmed a payment for pass ${passId} period ` +
+          `${target.passPeriod.seq}, which was already paid. Recorded as DUPLICATE; refund it in the ${gatewayName(provider)} dashboard.`,
       );
       return { result: 'duplicate' };
     }
     await tx.payment.update({
       where: { id: paymentId },
-      data: { status: 'SUCCESS', method, paidAt: db_now, ...this.answerColumns(provider, data) },
+      data: { status: 'SUCCESS', method, paidAt: db_now, ...this.passAnswerColumns(provider, data, source) },
     });
     const paid = await markPassPeriodPaid(tx, siteId, passId, target.passPeriodId, paymentId);
     await this.audit.record({
       client: tx,
-      // The admin who sent the link: the payment's operator. Monnify confirmed it.
+      // The admin who sent the link (or opened it at the desk): the payment's operator. The gateway confirmed it.
       actorId: payment.operatorId,
       action: 'PASS_ONLINE_PAID',
       targetType: 'payment',
@@ -324,11 +368,11 @@ export class SettlementService {
         reference,
         startDate: paid.startDate,
         endDate: paid.endDate,
-        confirmedBy: 'Monnify verify',
+        confirmedBy: `${gatewayName(provider)} verify`,
       },
     });
     if (status !== 'PENDING') {
-      this.logger.warn(`LATE_SUCCESS for ${reference} via ${source}: Monnify confirmed a pass payment marked ${status}. Period PAID.`);
+      this.logger.warn(`LATE_SUCCESS for ${reference} via ${source}: ${gatewayName(provider)} confirmed a pass payment marked ${status}. Period PAID.`);
     }
     this.logger.log(`Pass payment ${reference} SUCCESS (${method}) via ${source}; pass ${passId} period PAID`);
     return { result: 'settled', passId };
@@ -342,21 +386,21 @@ export class SettlementService {
    */
   private async writeAttention(
     db: Prisma.TransactionClient | PrismaService,
-    payment: Pick<Payment, 'id' | 'reference' | 'attentionReason' | 'attentionAmountPaidKobo'>,
+    payment: Pick<Payment, 'id' | 'reference' | 'attentionReason' | 'attentionAmountPaidKobo' | 'provider'>,
     flag: AttentionWrite,
   ): Promise<boolean> {
     if (payment.attentionReason === flag.reason && payment.attentionAmountPaidKobo === flag.amountPaidKobo) return false;
     const { count } = await db.payment.updateMany({
       where: {
         id: payment.id,
-        provider: 'MONNIFY',
+        ...ATTENTION_PAYMENTS,
         status: { notIn: ['SUCCESS', 'DUPLICATE'] },
         attentionResolvedAt: null,
       },
       data: { attentionReason: flag.reason, attentionAt: new Date(), attentionAmountPaidKobo: flag.amountPaidKobo },
     });
     if (count === 1) {
-      this.logger.error(`ATTENTION_${flag.reason} for ${payment.reference}: ${ATTENTION_TEXT[flag.reason]}`);
+      this.logger.error(`ATTENTION_${flag.reason} for ${payment.reference}: ${attentionText(flag.reason, payment.provider)}`);
     }
     return count === 1;
   }
@@ -367,11 +411,13 @@ export class SettlementService {
    * answer; changes nothing else.
    */
   async noteAttention(reference: string, provider: PaymentProvider, data: Record<string, unknown> | null): Promise<void> {
-    if (provider !== 'MONNIFY' || !data) return;
+    if (!data) return;
     const siteId = await this.site.getId();
-    const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, provider: 'MONNIFY', ...GATEWAY_PAYMENTS } });
+    // PASS-2c: Paystack answers are flagged only for a PASS payment (a ticket's are logged, as before).
+    const where = provider === 'MONNIFY' ? { siteId, reference, provider, ...GATEWAY_PAYMENTS } : { siteId, reference, provider, passPeriodId: { not: null } };
+    const payment = await this.prisma.payment.findFirst({ where });
     if (!payment || payment.status === 'SUCCESS' || payment.status === 'DUPLICATE') return;
-    const flag = monnifyAttention(payment, data);
+    const flag = provider === 'MONNIFY' ? monnifyAttention(payment, data) : paystackPassAttention(payment, data);
     if (flag) await this.writeAttention(this.prisma, payment, flag);
   }
 
@@ -453,9 +499,9 @@ export class SettlementService {
       return;
     }
 
-    // PASS-2: nobody waits at a booth for a pass link's payment: it is abandoned only once
-    // Monnify's checkout (40 minutes) and its late-check window (45) are over.
-    const minutes = payment.passPeriodId ? MONNIFY_LATE_UNTIL_MINUTES : await this.windowMinutes(siteId, payment.provider);
+    // PASS-2: nobody waits at a booth for a pass payment: it is abandoned only once
+    // PASS_ONLINE_WINDOW_MINUTES (45) are over, whatever its gateway (PASS-2c).
+    const minutes = payment.passPeriodId ? PASS_ONLINE_WINDOW_MINUTES : await this.windowMinutes(siteId, payment.provider);
     if (windowExpired(payment.createdAt, new Date(), minutes)) {
       await this.abandon(payment.id, reference, `not paid within ${minutes} minutes`);
     }
@@ -476,12 +522,15 @@ export class SettlementService {
     // late-checked until MONNIFY_LATE_UNTIL_MINUTES after it was created.
     const [found] = await this.prisma.$queryRaw<Array<{ recent: boolean; provider: PaymentProvider | null }>>`
       SELECT (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
-              OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int))) AS recent,
+              OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int))
+              -- PASS-2c: a Paystack pass payment's transfer account may live up to 8 hours.
+              OR (provider = 'PAYSTACK' AND pass_period_id IS NOT NULL
+                  AND created_at >= now() - make_interval(hours => ${PAYSTACK_PASS_LATE_HOURS}::int))) AS recent,
              provider
         FROM payment
        WHERE site_id = ${siteId}::uuid AND reference = ${reference}
          AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')
-         AND (ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider = 'MONNIFY'))`;
+         AND (ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider IS NOT NULL))`;
     if (!found || !found.recent) return;
 
     const gateway = this.gatewayOf({ provider: found.provider, reference });

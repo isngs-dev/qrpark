@@ -7,7 +7,7 @@ import { AUDIT_ACTION_LABELS } from '../lib/reports-types.ts';
 
 test('every link state, revoke reason and email status the backend sends has a label', () => {
   assert.deepEqual(Object.keys(LINK_STATE_LABELS).sort(), ['EXPIRED', 'LIVE', 'REVOKED', 'USED']);
-  assert.deepEqual(Object.keys(LINK_REVOKE_LABELS).sort(), ['ADMIN', 'CANCELLED', 'EMAIL_FAILED', 'REPLACED']);
+  assert.deepEqual(Object.keys(LINK_REVOKE_LABELS).sort(), ['ADMIN', 'CANCELLED', 'CHECKOUT_STOPPED', 'EMAIL_FAILED', 'REPLACED']);
   // PASS-2b: SendGrid's events, mail off, and the derived NO_ANSWER (was NOT_SENT in PASS-2a).
   assert.deepEqual(Object.keys(EMAIL_STATUS_LABELS).sort(), ['ACCEPTED', 'BOUNCED', 'DEFERRED', 'DELIVERED', 'DROPPED', 'FAILED', 'NOT_SENT', 'NO_ANSWER', 'SENDING']);
   assert.match(EMAIL_STATUS_LABELS.NO_ANSWER, /not sent/);
@@ -35,7 +35,7 @@ test('the list has "Link sent, unpaid"', () => {
 test('the audit log names the new actions, and the sticker row says what the server knows (Q7)', () => {
   assert.equal(AUDIT_ACTION_LABELS.PASS_LINK_SENT, 'Pass payment link sent');
   assert.equal(AUDIT_ACTION_LABELS.PASS_LINK_REVOKED, 'Pass payment link revoked');
-  assert.equal(AUDIT_ACTION_LABELS.PASS_ONLINE_PAID, 'Pass paid online (confirmed by Monnify)');
+  assert.equal(AUDIT_ACTION_LABELS.PASS_ONLINE_PAID, 'Pass paid online (confirmed by the gateway)');
   assert.equal(AUDIT_ACTION_LABELS.PASS_STICKER_PRINTED, 'Pass sticker QR issued for printing');
   assert.equal(AUDIT_ACTION_LABELS.PASS_RECEIPT_EMAIL_RESENT, 'Pass receipt email sent again');
 });

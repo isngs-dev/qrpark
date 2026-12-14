@@ -60,7 +60,15 @@ export interface PassView {
     amountFrozen: boolean;
     linkLive: boolean;
     paymentPending: boolean;
+    /**
+     * PASS-2c: the online payment in progress for this period (only on the
+     * pass page's answer): its gateway, when it started, and whether its link
+     * was shown at the desk or emailed. Never its token or reference.
+     */
+    online?: OnlinePayment | null;
   } | null;
+  /** PASS-2c: whether "Pay by card or bank transfer now" can work here, and why not (only on the pass page's answer). */
+  deskPay?: DeskPay | null;
   /** PASS-2: the latest payment link of the period waiting for payment (only on the pass page's answer). */
   payLink?: PayLink | null;
   /** PASS-2b: the latest link email and receipt email of the pass. */
@@ -93,7 +101,9 @@ export interface PayLink {
   usedAt: string | null;
   revokedAt: string | null;
   revokedBy: string | null;
-  revokedReason: 'ADMIN' | 'REPLACED' | 'EMAIL_FAILED' | 'CANCELLED' | null;
+  revokedReason: 'ADMIN' | 'REPLACED' | 'EMAIL_FAILED' | 'CANCELLED' | 'CHECKOUT_STOPPED' | null;
+  /** PASS-2c: EMAIL (sent to the holder) or DESK (shown as a QR at the desk, never emailed). */
+  via?: 'EMAIL' | 'DESK';
   /** NO_ANSWER: no answer from the mail service within 2 minutes (the backend may have stopped before sending). */
   email: { status: EmailStatus; at: string; error: string | null } | null;
 }
@@ -134,7 +144,84 @@ export const LINK_REVOKE_LABELS: Record<NonNullable<PayLink['revokedReason']>, s
   REPLACED: 'replaced by a new link',
   EMAIL_FAILED: 'the email was not sent',
   CANCELLED: 'the pass was cancelled',
+  CHECKOUT_STOPPED: 'the checkout was stopped',
 };
+
+export type Provider = 'PAYSTACK' | 'MONNIFY';
+
+export interface OnlinePayment {
+  provider: Provider;
+  startedAt: string;
+  via: 'EMAIL' | 'DESK';
+  /** 45 minutes have passed since it started: the holder's checkout page has closed. */
+  checkoutExpired: boolean;
+}
+
+export interface DeskPay {
+  available: boolean;
+  provider: Provider;
+  /** Why not, in plain words (keys missing, no pay page address, amount under the gateway's minimum). */
+  reason: string | null;
+}
+
+export function gatewayLabel(provider: Provider | null | undefined): string {
+  return provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
+}
+
+/**
+ * PASS-2c: what "Pay now" answers, once. The token is here only: the page
+ * holds it in memory to draw the QR and forgets it when it is left. The
+ * backend keeps only its hash, so it can never be shown again.
+ */
+export interface DeskPayOpened {
+  state: 'CHECKOUT' | 'WAIT' | 'UNAVAILABLE' | string;
+  token?: string;
+  payUrl?: string;
+  checkoutUrl?: string | null;
+  provider?: Provider;
+  amountKobo?: number;
+  expiresAt?: string;
+  message: string;
+}
+
+/** The pay link the QR holds: the pay page with the token in its # fragment (never sent to any server by a browser). */
+export function deskPayLink(payUrl: string, token: string): string {
+  return `${payUrl}#${token}`;
+}
+
+/** The page refreshes itself every 5 seconds while a checkout it opened may still be paid. */
+export const DESK_POLL_MS = 5_000;
+/**
+ * Whether the pass page should refresh itself now (read-only: a refresh only
+ * reads the pass). It stops when the period is paid, when the payment ended
+ * (stopped, abandoned or failed), once the backend says 45 minutes have
+ * passed since it started (checkoutExpired, on the database clock: the
+ * browser's clock is never used), or while the tab is hidden.
+ */
+export function shouldPoll(o: { paid: boolean; pending: boolean; checkoutExpired: boolean; hidden: boolean }): boolean {
+  return !o.paid && o.pending && !o.checkoutExpired && !o.hidden;
+}
+
+/**
+ * Whether the checkout this page opened is still live, so its QR is drawn and the page keeps
+ * checking. Right after Pay now the page still has the props from before it (no checkout known):
+ * that is NOT "ended". It has ended only when it is paid, or when the backend, having shown it
+ * (seenOnline), no longer does.
+ */
+export function deskCheckoutLive(o: { paid: boolean; onlineNow: boolean; seenOnline: boolean }): boolean {
+  if (o.paid) return false;
+  return o.onlineNow || !o.seenOnline;
+}
+
+/** After a reload: the QR cannot be drawn again. */
+export const DESK_RELOAD_TEXT =
+  'The QR of this checkout cannot be shown again: its secret exists only once and is not kept anywhere. ' +
+  'To show a QR to the holder: Stop this checkout, then Pay now again.';
+
+/** "Stop this checkout" asks first, with this warning. */
+export const DESK_STOP_WARNING =
+  'Money may still arrive for this checkout (a bank transfer can take a while). If it does after you stop it, it is recorded as a ' +
+  "duplicate and must be refunded in the gateway's dashboard. Stop it only when the holder will not pay through it.";
 
 /** The words of the PASS-2 plan, section 7.5. */
 export const EMAIL_STATUS_LABELS: Record<EmailStatus, string> = {
@@ -179,7 +266,7 @@ export interface Sticker {
 }
 
 export const PASS_FILTERS = [
-  { value: 'all', label: 'All' },
+  { value: 'all', label: 'All (not cancelled)' },
   { value: 'unpaid', label: 'Unpaid' },
   { value: 'link', label: 'Link sent, unpaid' },
   { value: 'sticker', label: 'Paid, sticker not printed' },
@@ -187,6 +274,8 @@ export const PASS_FILTERS = [
   { value: 'expiring', label: 'Expiring in 7 days' },
   { value: 'expired', label: 'Expired' },
   { value: 'cancelled', label: 'Cancelled' },
+  // PASS-2c: "All" hides cancelled passes; this shows both. A pass is never deleted.
+  { value: 'everything', label: 'Everything (cancelled too)' },
 ] as const;
 
 export type PassFilter = (typeof PASS_FILTERS)[number]['value'];

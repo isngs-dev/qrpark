@@ -55,6 +55,7 @@ export function mailDelivery(env: NodeJS.ProcessEnv): MailDelivery {
  *                              API_HOST, and PASS_PAY_URL = https://<API_HOST>/pay
  *   PASS_PAY_URL, if set:      https://<host>/pay
  *   SENDGRID_EVENT_PUBLIC_KEY: if set, SendGrid's P-256 verification key
+ *   MAIL_TEST_ALLOW:           if set, comma-separated addresses (PASS-2c test email)
  */
 export function assertMailConfig(env: NodeJS.ProcessEnv): void {
   const value = mailDelivery(env);
@@ -65,10 +66,18 @@ export function assertMailConfig(env: NodeJS.ProcessEnv): void {
   if (url && !/^https:\/\/[^/?#\s@:]+\/pay$/.test(url)) {
     throw new Error('PASS_PAY_URL must be https://<api host>/pay');
   }
+  // PASS-2c: pay at the desk draws PASS_PAY_URL#token as a QR even while email is off, so the
+  // address must be our own API host in every mode (whenever API_HOST is set).
+  if (url && env.API_HOST?.trim() && url !== `https://${env.API_HOST.trim()}/pay`) {
+    throw new Error('PASS_PAY_URL must be https://<API_HOST>/pay, on our own API host.');
+  }
   const publicKey = env.SENDGRID_EVENT_PUBLIC_KEY?.trim();
   if (publicKey && !sendGridPublicKey(publicKey)) {
     throw new Error('SENDGRID_EVENT_PUBLIC_KEY is not a SendGrid verification key (base64, P-256).');
   }
+  // PASS-2c: the extra addresses a test email may go to (Settings), if any: addresses only.
+  const allow = (env.MAIL_TEST_ALLOW ?? '').split(',').map((a) => a.trim()).filter((a) => a.length > 0);
+  if (allow.some((a) => !EMAIL.test(a))) throw new Error('MAIL_TEST_ALLOW must be a comma-separated list of email addresses.');
   if (value === 'off') return;
   const missing = ['SENDGRID_API_KEY', 'MAIL_FROM_ADDRESS', 'API_HOST', 'PASS_PAY_URL'].filter((name) => !env[name]?.trim());
   if (missing.length > 0) throw new Error(`MAIL_DELIVERY=${value} needs ${missing.join(', ')}.`);

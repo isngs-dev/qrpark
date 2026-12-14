@@ -13,6 +13,9 @@ import { MonnifyGateway } from '../monnify/monnify.gateway';
  * confirmation - the delayed checks, the sweep, the late check, cancel, the
  * window, the webhooks - goes through THAT payment's gateway, via
  * forPayment(). No other code holds a gateway (gateway-callers.test.ts).
+ *
+ * PASS-2c (owner, 2026-12-12): a pass payment follows the setting too
+ * (current()), as a ticket's does; PASS-2a's "always Monnify" is gone.
  */
 
 /** The value the server runs with. Anything but paystack or monnify stops the server from starting. */
@@ -55,7 +58,12 @@ export interface GatewayVerifyResult {
 export interface CardGateway {
   readonly provider: PaymentProvider;
   isConfigured(): boolean;
-  initialize(request: { reference: string; amountKobo: number; email: string; description?: string }): Promise<GatewayInitResult>;
+  /**
+   * PASS-2c: channels is Paystack's list of checkout channels for a pass
+   * (card and bank_transfer). Monnify's checkout always offers its own card +
+   * account transfer and ignores it.
+   */
+  initialize(request: { reference: string; amountKobo: number; email: string; description?: string; channels?: readonly string[] }): Promise<GatewayInitResult>;
   verify(reference: string): Promise<GatewayVerifyResult>;
 }
 
@@ -78,11 +86,6 @@ export class GatewayRegistry {
   forPayment(payment: { provider: PaymentProvider | null }): CardGateway {
     if (payment.provider === null) throw new Error('A cash payment has no gateway');
     return this.of(payment.provider);
-  }
-
-  /** PASS-2: a pass link's payment is always Monnify, whatever PAYMENT_PROVIDER says (owner, 2026-12-11). */
-  forPassLink(): CardGateway {
-    return this.of('MONNIFY');
   }
 
   private of(provider: PaymentProvider): CardGateway {

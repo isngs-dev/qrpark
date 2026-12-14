@@ -314,6 +314,36 @@ after a Monnify payment started): those payments are still checked through
 Monnify. Without its keys, an open Monnify payment stays PENDING with an
 ERROR `PROVIDER_NOT_CONFIGURED` in the log, and is never marked paid.
 
+**Pass payments follow the same setting (PASS-2c).** The pass pay page and
+"Pay by card or bank transfer now" open their checkout with the gateway
+`PAYMENT_PROVIDER` names, and each pass payment is checked only with its own
+gateway, like a ticket's. Before a flip, also check the portal's **Passes**
+list for a pass whose page shows "An online payment is in progress"; keep
+the old gateway's keys until it has ended (a Paystack pass payment is
+re-checked for up to 8 hours after it started).
+
+**Paystack for passes, in the Paystack dashboard (test, then live):**
+
+- **Transaction charges: the market bears them.** The dashboard's option to
+  pass transaction charges on to customers stays **off** (find it in the
+  dashboard's settings; the menu path was not checked for this document). If it were on,
+  Paystack would add its fee to what the holder pays; our check sees
+  `requested_amount` differ from the amount paid and never marks it PAID (the
+  attention list, OVER_PAYMENT).
+- The checkout offers only **card** and **bank transfer** (`channels`
+  `["card","bank_transfer"]`, sent with every pass checkout); any other
+  channel Paystack reports goes to the attention list.
+- **Minimum amount.** Paystack's API reference (Introduction → Supported
+  currency, https://paystack.com/docs/api/, read 2026-12-14) lists the
+  minimum for NGN as "₦ 50.00". The backend uses that figure:
+  `PAYSTACK_MIN_KOBO = 5000` in `backend/src/paystack/pass-verdicts.ts`.
+  Below it, pay online is not offered for that period and the pass page says
+  why; cash is still taken. (Monnify's floor stays ₦20, `MONNIFY_MIN_KOBO`.)
+  The site's own minimum-amount setting (off by default) is separate and
+  still applies on top.
+- The Paystack webhook (§10) only asks for a verify for a pass payment; it
+  never settles one.
+
 **Monnify webhook** (production only; sandbox sends none signed): in the
 Monnify dashboard, Developers → Webhook URLs → Transaction Completion =
 `https://qrpark-api.gsds.com.ng/monnify/webhook`. Optionally
@@ -401,6 +431,30 @@ grep -c '^SENDGRID_EVENT_PUBLIC_KEY=MFkw' .env    # must print 1: a P-256 key in
    (`.evidence/PASS-2-plan.md` §11): the link arrives in the inbox with the
    market's name, opens `/pay`, the payment is confirmed and the receipt
    arrives; a non-existent address shows "bounced" on the pass page.
+
+**Test email (PASS-2c).** Portal → Configuration → **Test email** sends ONE
+fixed message (nothing about any pass) to one address on the sending domain
+(`@gsds.com.ng`, from `MAIL_FROM_ADDRESS`). To allow another address (the
+owner's own inbox for the go-live test), add it to `.env`, comma-separated,
+then `up -d api`:
+
+```bash
+grep -q '^MAIL_TEST_ALLOW=' .env || echo 'MAIL_TEST_ALLOW=' >> .env
+nano .env    # MAIL_TEST_ALLOW=owner@example.com   (addresses only; anything else stops the api)
+```
+
+At most 3 an hour per admin and 10 a day for the market; each one is in the
+audit log ("Test email"). The answer is said as it is: sent (SendGrid
+accepted it; in `sendgrid-sandbox` it is checked and never delivered),
+refused, or "Email is off on this server". Use it after step 1 and after
+step 2 above, before sending any pass link.
+
+**Pay at the desk needs `PASS_PAY_URL` even while email is off.** "Pay by
+card or bank transfer now" draws `PASS_PAY_URL#token` as a QR, so set
+`PASS_PAY_URL=https://qrpark-api.gsds.com.ng/pay` (the `grep -q` line above)
+whatever `MAIL_DELIVERY` is; without it the pass page says pay now is not
+available and why. The api refuses to start if it is set to any other host
+than `https://<API_HOST>/pay`.
 
 **Turn it off:** `MAIL_DELIVERY=off` and `up -d api`. Links already sent keep
 working until they expire or are revoked; receipts due while off are recorded
@@ -542,6 +596,27 @@ sudo, so the backup runs the script directly (the same script the
   receipts archive, §11); check out `<OLD>` and set `QRPARK_TAG`; `up -d api
   portal`; `restore-check.sh <that dump>`. Data written after the dump is lost
   from the live database (it stays in the failed-deploy dump).
+
+**PASS-2c (0013), code-only rollback to cefa0eb: rehearsed 2026-12-14** on the
+DEPLOY-2 rehearsal data. The old code reads every PASS-2c row (desk links,
+stopped checkouts, Paystack pass payments, the test email, the new audit
+rows), and tickets, booth cash, exits, pass cash and the finance page work.
+What the old code does not do while it runs:
+- It never checks a Paystack pass payment. A desk checkout paid during the
+  rollback stays PENDING, and the period stays UNPAID (cash for it is refused
+  while it is pending).
+- A Paystack webhook for such a payment gets HTTP 500. The database refuses
+  the old code's webhook settle (0013: a Paystack pass payment is confirmed
+  only with the mark the new code writes from Paystack's verify answer).
+  Paystack retries the webhook. After the roll forward, the new code's checks
+  (8 hours) settle it from the verify answer.
+- The portal has no Pay now, no Stop this checkout, no Test email, and the
+  audit filter for the four new actions answers 400.
+
+So: before a code-only rollback, tell the admins not to take desk payments
+until the roll forward. Roll forward within 8 hours of the last Paystack pass
+checkout. If a payment is older than that, use Check payment now on its pass
+page.
 
 Migrations only go forward. Remove old images now and then with
 `docker image prune`, never the `<OLD>` ones before the next release is

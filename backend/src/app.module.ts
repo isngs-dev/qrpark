@@ -40,6 +40,9 @@ import { PassVisitsService } from './passes/pass-visits.service';
 import { ReceiptStore } from './passes/receipt-store';
 import { PassLinksService } from './passes/pass-links.service';
 import { PassPayService } from './passes/pass-pay.service';
+import { PassDeskService } from './passes/pass-desk.service';
+import { MailTestService } from './mail/mail-test.service';
+import { MailTestController } from './mail/mail-test.controller';
 import { PassPayController } from './passes/pass-pay.controller';
 import { MailService } from './mail/mail.service';
 import { ReceiptMailService } from './mail/receipt-mail.service';
@@ -63,6 +66,7 @@ import { envFileOptions } from './config/test-run';
     ReportsController,
     PassesController,
     PassVisitsController,
+    MailTestController,
     PassPayController,
     SendGridEventsController,
   ],
@@ -104,7 +108,9 @@ import { envFileOptions } from './config/test-run';
     PassVisitsService,
     PassLinksService,
     PassPayService,
+    PassDeskService,
     MailService,
+    MailTestService,
     ReceiptMailService,
     // Every endpoint is authenticated and role-checked unless it opts out
     // with @Public(). Enforced here, not in any client.

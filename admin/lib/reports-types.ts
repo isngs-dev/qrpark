@@ -297,6 +297,11 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   PASS_VISIT_CLOSED: 'Pass visit closed by an admin',
   PASS_LINK_SENT: 'Pass payment link sent',
   PASS_LINK_REVOKED: 'Pass payment link revoked',
-  PASS_ONLINE_PAID: 'Pass paid online (confirmed by Monnify)',
+  // PASS-2c: confirmed by the payment's own gateway (Monnify or Paystack); the row's detail names it.
+  PASS_ONLINE_PAID: 'Pass paid online (confirmed by the gateway)',
   PASS_RECEIPT_EMAIL_RESENT: 'Pass receipt email sent again',
+  PASS_DESK_PAY_OPENED: 'Pass paid at the desk: checkout opened',
+  PASS_DESK_PAY_STOPPED: 'Pass checkout stopped by an admin',
+  PASS_PAYMENT_CHECK_ASKED: 'Pass payment checked with the gateway',
+  MAIL_TEST_SENT: 'Test email',
 };

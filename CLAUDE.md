@@ -104,9 +104,9 @@ it.
   PAYMENT_OPERATOR confirming CASH at their in-service booth. No other path
   sets PAID. The database backs it: a ticket can become PAID only by pointing
   at a SUCCESS payment of its own, and VALIDATED requires PAID. For passes, see
-  `### Passes`: a period is PAID only through its own Monnify verify or an
-  ADMIN's cash confirmation; a pass is let out at exit even when expired, and
-  is flagged.
+  `### Passes`: a period is PAID only through its own payment's gateway verify
+  (Monnify or Paystack) or an ADMIN's cash confirmation; a pass is let out at
+  exit even when expired, and is flagged.
 - **Exit validation is single use.** The first successful exit scan marks the
   ticket VALIDATED, atomically, in one conditional database update (only if
   PAID, not validated and not expired), on the database clock. Two exit
@@ -181,22 +181,29 @@ PASS-2 (payment link), PASS-4.
   compared without spaces, dashes and case. Enforced by the database.
 - **Cancel an unpaid pass**: an ADMIN may cancel a pass, with a reason, audited,
   only while it has no SUCCESS and no PENDING payment (ABANDONED and FAILED are
-  fine) and no paid or imported period. The plate is then free. A payment
-  Monnify confirms later for a cancelled pass goes to the attention list: it is
-  recorded, never PAID, never lost (refund in Monnify's dashboard).
+  fine) and no paid or imported period. The plate is then free. A payment its
+  gateway confirms later for a cancelled pass goes to the attention list: it is
+  recorded, never PAID, never lost (refund in that gateway's dashboard).
 - **No QR until paid.** A pass gets its QR (an opaque random token, at least 128
   bits, stored as tickets' tokens are) only when its first period is PAID; the
   sticker is refused before. Renewal keeps the same QR. A damaged sticker is
   reprinted with the same QR. Never a second live QR for a pass. A token
   history is kept; replacing a QR is not offered.
-- **A pass period is PAID only by** (a) Monnify's verify answer for that
-  period's own payment (PAID, our reference, exact amount, NGN, a method we
-  offered), or (b) an ADMIN confirming CASH for it in the Admin Portal. The only
-  other way a period is active is the audited import of existing pass users
-  (job PASS-IMPORT). The database backs it: an active period points at a SUCCESS
-  payment of its own, or is marked imported. Monnify's answer for a pass
-  payment is judged by the same check as a ticket's; the delayed checks and
-  the sweep cover pass payments too, always with Monnify.
+- **A pass period is PAID only by** (a) the verify answer of the gateway of
+  that period's own payment: Monnify (PAID, our reference, exact amount, NGN,
+  a method we offered) or Paystack (success, our reference, exact amount in
+  kobo, NGN, `requested_amount` equal when sent, channel `card` or
+  `bank_transfer`), or (b) an ADMIN confirming CASH for it in the Admin
+  Portal. The only other way a period is active is the audited import of
+  existing pass users (job PASS-IMPORT). The database backs it: an active
+  period points at a SUCCESS payment of its own, or is marked imported; an
+  online pass payment is confirmed only with its own gateway's stored answer.
+  A webhook never settles a pass payment, from either gateway: it only asks
+  for a verify. Money that is not ours to accept (part, over, wrong currency,
+  a fee passed to the customer, a channel we did not offer, reversed) goes to
+  the attention list, never PAID. The delayed checks and the sweep cover pass
+  payments too, always with the payment's own gateway; an ended Paystack pass
+  payment is re-checked for 8 hours, once in each 15 minutes of its age.
 - **The amount is typed by the admin**: a positive whole number of kobo, at or
   above the minimum-amount setting when that setting is on (off by default). Each
   amount set is audited with the admin's name. The amount and the duration of
@@ -228,6 +235,11 @@ PASS-2 (payment link), PASS-4.
 - **What operators see** for a pass: name, customer category, plate, vehicle
   type, valid-until date. Phone, email and the receipt image are for admins
   only.
+- **Pass payments follow the server's gateway** (decided by the owner
+  2026-12-14, PASS-2c; this replaces "a pass payment always uses Monnify"):
+  `PAYMENT_PROVIDER` chooses Paystack or Monnify for a new pass checkout, as
+  for the booth. Each payment remembers its gateway and is verified only with
+  it, so a switch never strands a payment.
 - **Pass payment link** (PASS-2): our own link, emailed to the customer, valid
   24 hours, replaced by "Send a new link" (the old one stops working) and
   stopped by "Revoke link" (audited). One link pays one period; each renewal
@@ -235,12 +247,38 @@ PASS-2 (payment link), PASS-4.
   link's `#` fragment, so no server, proxy or access log ever receives it; our
   logs, database text, Redis keys and error messages never hold it. Opening the
   link is read-only (it only counts the open, a hint: mail scanners open links
-  too); only its Pay button opens a checkout: ONE Monnify checkout offering
-  CARD and ACCOUNT_TRANSFER. A new checkout is made only after Monnify confirms
-  the earlier one for that period is unpaid and past its late-check window. The
-  pay page shows the first name, the surname's initial and the plate masked;
-  Monnify gets the anonymous customer address, never the holder's. The holder
-  pays exactly the amount; Monnify's fee is borne by the market. The link email
+  too); only its Pay button opens a checkout: ONE checkout with the server's
+  gateway, offering card and bank transfer only (Monnify: CARD and
+  ACCOUNT_TRANSFER; Paystack: channels `card` and `bank_transfer`). A new
+  checkout is made only after the gateway confirms the earlier one for that
+  period is unpaid and 45 minutes have passed since it started, or after an
+  admin stopped it ("Stop this checkout"). The pay page shows the first name,
+  the surname's initial and the plate masked; the gateway gets the anonymous
+  customer address, never the holder's. The holder pays exactly the amount;
+  the gateway's fee is borne by the market (Paystack: the dashboard setting
+  that passes charges to customers stays off; an answer showing a fee added
+  is never PAID). A gateway's minimum applies: Paystack ₦50 (its API
+  reference), Monnify ₦20; below it, pay online is not offered.
+- **Pay at the desk** (PASS-2c): "Pay by card or bank transfer now" on the
+  pass page makes the period's pay link (marked DESK, never emailed; it
+  replaces a live emailed link) and its ONE checkout, and shows them at once:
+  a QR of the pay link drawn in the page, and a button that opens the
+  checkout on that device. The token leaves the backend only in that answer;
+  the page holds it in memory, so after a reload the QR cannot be shown again
+  and the page says so: stop the checkout, then pay now again. One key per
+  page drawing: a double click opens one checkout. The page refreshes itself
+  (read-only) and shows PAID only when the backend says so, on the gateway's
+  verify answer. Not offered, with the reason shown, when the gateway's keys
+  or PASS_PAY_URL are missing or the amount is under the gateway's minimum.
+  Cash is not taken while an online payment is in progress. Audited with the
+  admin, device and time.
+- **Stop this checkout** (PASS-2c): asks for confirmation first, with the
+  warning that money may still arrive and would then be refunded in the
+  gateway's dashboard. It asks the payment's gateway first: paid -> the
+  period is PAID; no answer -> nothing changes; unpaid -> the payment is
+  ABANDONED and its link revoked (CHECKOUT_STOPPED), audited, and a new
+  checkout or cash can follow at once. Money that arrives later is recorded
+  DUPLICATE (refund in the gateway's dashboard). The link email
   is sent within the admin's request (one try, one retry); if the mail service
   refuses it the link is revoked at once. If it has no answer within 2 minutes
   (the server may have stopped before sending), the pass page shows "not sent"
@@ -253,8 +291,14 @@ PASS-2 (payment link), PASS-4.
   email not sent" and an admin's "Send receipt again" (audited). Delivery and
   bounces come only from SendGrid's signed Event Webhook, checked before the
   body is read. No test or rehearsal reads backend/.env or a real key, and
-  none calls SendGrid or Monnify for real; the mail transport refuses to in a
-  test run.
+  none calls SendGrid, Monnify or Paystack for real; the mail transport
+  refuses to in a test run.
+- **Test email** (PASS-2c): an ADMIN's "Send test email" in Settings sends ONE
+  fixed message (no pass, no link, no token) to ONE address, accepted only on
+  the sending domain (from MAIL_FROM_ADDRESS) or in the server's
+  MAIL_TEST_ALLOW list; a refused address is never echoed or kept. At most 3
+  an hour per admin and 10 a day per site (Redis, fail closed). Audited, and
+  the answer is said as it is: sent (accepted), refused, or off.
 
 ### Money
 
@@ -286,8 +330,9 @@ PASS-2 (payment link), PASS-4.
   every confirmation and the admin Finance page, where recorded cash is
   compared with the physical cash.
 - **Card:** the ticket becomes PAID only when the payment's own gateway
-  confirms. A pass payment always uses Monnify (the pass link), whatever
-  PAYMENT_PROVIDER says for the booth. **Verify every webhook signature** before acting on it. **Webhook
+  confirms. A pass payment uses the server's gateway too (PASS-2c) and is
+  settled only by that gateway's verify answer, never by a webhook body.
+  **Verify every webhook signature** before acting on it. **Webhook
   handling is idempotent**, keyed on our own payment reference. Verify
   fallback: delayed checks inside the payment window, then a background sweep;
   a check changes a payment only on that gateway's answer.

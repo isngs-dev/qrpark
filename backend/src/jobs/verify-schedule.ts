@@ -32,6 +32,23 @@ export const LATE_CHECK_MINUTES = 30;
  */
 export const MONNIFY_LATE_UNTIL_MINUTES = 45;
 
+/**
+ * PASS-2c: a PASS payment (either gateway) is never abandoned before this
+ * long after it was created, and a new checkout for its period waits until
+ * then (unless an admin stopped it). The same 45 minutes as Monnify's late
+ * check, now for Paystack pass payments too.
+ */
+export const PASS_ONLINE_WINDOW_MINUTES = MONNIFY_LATE_UNTIL_MINUTES;
+
+/**
+ * PASS-2c: Paystack does not state how long the bank-transfer account of its
+ * hosted checkout lives; its direct Charge API allows 15 minutes to 8 hours.
+ * So an ENDED Paystack pass payment is still verified for this long after it
+ * was created, once in each PAYSTACK_PASS_RECHECK_MINUTES (the sweep runs every 2).
+ */
+export const PAYSTACK_PASS_LATE_HOURS = 8;
+export const PAYSTACK_PASS_RECHECK_MINUTES = 15;
+
 /** When Paystack did not answer the start: ask within seconds first. */
 export const UNKNOWN_START_VERIFY_MS = 3_000;
 

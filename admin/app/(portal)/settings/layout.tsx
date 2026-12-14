@@ -14,6 +14,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
     { href: '/settings/categories', label: 'Vehicle types and prices' },
     { href: '/settings/locations', label: 'Locations' },
     { href: '/settings/customer-categories', label: 'Pass customer categories' },
+    { href: '/settings/email', label: 'Test email' },
   ];
 
   return (

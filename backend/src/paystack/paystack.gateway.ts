@@ -18,6 +18,8 @@ export interface InitializeRequest {
   reference: string;
   amountKobo: number;
   email: string;
+  /** PASS-2c: the checkout channels for a pass (card, bank_transfer); none for a ticket (the dashboard's own). */
+  channels?: readonly string[];
 }
 
 /**
@@ -85,6 +87,7 @@ export class HttpPaystackGateway extends PaystackGateway {
           amount: request.amountKobo,
           currency: 'NGN',
           reference: request.reference,
+          ...(request.channels ? { channels: [...request.channels] } : {}),
         }),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });

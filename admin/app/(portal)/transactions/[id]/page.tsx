@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { BackLink } from '../../back-link';
 import { lagosDay, lagosTime, naira } from '@/lib/config-types';
 import { getTransaction } from '@/lib/reports';
 import { METHOD_LABELS, STATE_LABELS, dayLabel, gatewayName } from '@/lib/reports-types';
@@ -21,8 +22,10 @@ export default async function TicketPage({ params }: { params: Promise<{ id: str
 
   return (
     <ReportFrame title={`Ticket ${t.ticketNumber}`} range={{ day: lagosDay(t.issuedAt) }}>
+      {/* PASS-2c: Back keeps the list's filters; the link stays for a page opened on its own. */}
+      <BackLink fallback="/transactions" />
       <p className="mb-4 text-sm">
-        <Link href="/transactions" className="text-accent underline">← Transactions</Link>
+        <Link href="/transactions" className="text-accent underline">Transactions</Link>
       </p>
 
       <Block title="The ticket">

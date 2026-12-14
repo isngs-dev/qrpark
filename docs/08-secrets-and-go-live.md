@@ -28,7 +28,8 @@ is made is in `docs/07-deploy-digitalocean.md` step 6.
 | `MAIL_DELIVERY` | no (default `off`) | typed: `off`, `sendgrid-sandbox` or `sendgrid`; anything else stops the api (PASS-2b, docs/07 §10c) | api |
 | `SENDGRID_API_KEY` | yes | hidden prompt: a SendGrid **restricted** key, Mail Send only; needed when `MAIL_DELIVERY` is not `off` | api |
 | `MAIL_FROM_ADDRESS` | no | `passes@gsds.com.ng`; needed when not `off` | api |
-| `PASS_PAY_URL` | no | `https://<API_HOST>/pay` exactly; needed when not `off` | api |
+| `PASS_PAY_URL` | no | `https://<API_HOST>/pay` exactly (checked whenever it is set, PASS-2c); needed when not `off`, and for pay at the desk | api |
+| `MAIL_TEST_ALLOW` | no | PASS-2c: extra addresses the admin's test email may go to, comma-separated (addresses only; anything else stops the api). Addresses on the sending domain need no entry | api |
 | `SENDGRID_EVENT_PUBLIC_KEY` | no (a public key; still kept only in `.env`) | hidden prompt: the Signed Event Webhook's verification key; without it delivery and bounce events are refused | api |
 
 Outside `.env`, kept elsewhere:
@@ -55,6 +56,7 @@ by the owner.
 - [ ] **Paystack live keys**: go-live approved; a live secret key (`sk_live_...`) in the production `.env` only; the backend's refusal of live keys lifted by a reviewed change; the live webhook URL set in Paystack's live settings.
 - [ ] **Monnify's live contract makes the MERCHANT bear the fee** (TRANSFER-1). Confirm it with Monnify in writing before live keys. If the customer bears it, Monnify's `amountPaid` exceeds our amount, and the exact-amount rule refuses every Monnify payment (each goes to the attention list, none is PAID). The sandbox card run (PAY-2 F) showed the fee taken from the settlement, not added to the customer's payment; the live contract is unconfirmed.
 - [ ] **Monnify answers which `paymentMethod` it reports when the customer pays through the USSD code shown on the transfer page** (TRANSFER-1). We offer only CARD and ACCOUNT_TRANSFER; any other method goes to the attention list as UNEXPECTED_METHOD and is never PAID. If Monnify reports USSD for such a payment, those customers' payments will need settling or refunding by hand.
+- [ ] **Paystack: the market bears the transaction charges** (PASS-2c): in the LIVE dashboard, the setting that passes charges to customers is off. Otherwise every pass payment shows a fee added (`requested_amount` differs) and goes to the attention list, never PAID (docs/07 §10b).
 - [ ] **T6 decided** (docs/05-known-issues.md).
 - [ ] **Release keystore** for the Android app: your own keystore, made and kept by you, never in the repo; the release APK signed with it.
 - [ ] **Backups copied off the server** on a schedule (docs/07 step 11), with one restore rehearsed from an off-server copy.

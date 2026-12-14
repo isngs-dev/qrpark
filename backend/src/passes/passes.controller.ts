@@ -24,6 +24,7 @@ import { PassesService, type PassListFilter } from './passes.service';
 import { PassVisitsService } from './pass-visits.service';
 import { MAX_REVOKE_NOTE, PassLinksService } from './pass-links.service';
 import { ReceiptMailService } from '../mail/receipt-mail.service';
+import { MAX_STOP_NOTE, PassDeskService } from './pass-desk.service';
 
 /**
  * PASS-1: passes in the Admin Portal (docs/api.md, "Admin: passes"). ADMIN
@@ -49,7 +50,7 @@ class UpdateCustomerCategoryDto {
 }
 
 class ListQuery {
-  @IsOptional() @IsIn(['all', 'unpaid', 'link', 'sticker', 'active', 'expiring', 'expired', 'cancelled'])
+  @IsOptional() @IsIn(['all', 'unpaid', 'link', 'sticker', 'active', 'expiring', 'expired', 'cancelled', 'everything'])
   state?: PassListFilter;
   @IsOptional() @IsString() @MaxLength(100) q?: string;
 }
@@ -85,6 +86,16 @@ class RevokeLinkDto {
   @IsOptional() @IsString() @MaxLength(MAX_REVOKE_NOTE + 50) note?: string;
 }
 
+/** PASS-2c: the desk's key, one per drawing of the pass page. No amount: the backend takes the period's. */
+class PayNowDto {
+  @IsString() @Matches(/^[A-Za-z0-9_-]{8,100}$/, { message: 'idempotencyKey must be 8-100 letters, digits, - or _' })
+  idempotencyKey!: string;
+}
+
+class StopCheckoutDto {
+  @IsOptional() @IsString() @MaxLength(MAX_STOP_NOTE + 50) note?: string;
+}
+
 class CancelDto {
   @IsString() @MaxLength(MAX_CANCEL_REASON + 50) reason!: string;
 }
@@ -101,6 +112,7 @@ export class PassesController {
     private readonly visits: PassVisitsService,
     private readonly links: PassLinksService,
     private readonly receipts: ReceiptMailService,
+    private readonly desk: PassDeskService,
   ) {}
 
   // ------------------------------------------------- customer categories
@@ -215,6 +227,47 @@ export class PassesController {
   @HttpCode(200)
   revokeLink(@Param('id') id: string, @Param('periodId') periodId: string, @Body() body: RevokeLinkDto, @CurrentActor() actor: Actor) {
     return this.links.revoke(id, periodId, actor.id, body.note);
+  }
+
+  /**
+   * PASS-2c: "Pay by card or bank transfer now". A link shown at the desk (no
+   * email) and the gateway checkout, at once. The token is in this answer only
+   * (never cached); the portal draws its QR and forgets it.
+   */
+  @Roles('ADMIN')
+  @Post('passes/:id/periods/:periodId/pay-now')
+  payNow(
+    @Param('id') id: string,
+    @Param('periodId') periodId: string,
+    @Body() body: PayNowDto,
+    @CurrentActor() actor: Actor,
+    @Headers('x-device-id') device: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    return this.desk.payNow(id, periodId, actor.id, portalDevice(device), body.idempotencyKey);
+  }
+
+  /** PASS-2c: "Check payment now": one verify of the period's online payment, now. Changes nothing itself. */
+  @Roles('ADMIN')
+  @Post('passes/:id/periods/:periodId/check-payment')
+  @HttpCode(200)
+  checkPayment(@Param('id') id: string, @Param('periodId') periodId: string, @CurrentActor() actor: Actor, @Headers('x-device-id') device: string | undefined) {
+    return this.desk.checkNow(id, periodId, actor.id, portalDevice(device));
+  }
+
+  /** PASS-2c: "Stop this checkout": its gateway is asked first; only an unpaid answer stops it. */
+  @Roles('ADMIN')
+  @Post('passes/:id/periods/:periodId/checkout/stop')
+  @HttpCode(200)
+  stopCheckout(
+    @Param('id') id: string,
+    @Param('periodId') periodId: string,
+    @Body() body: StopCheckoutDto,
+    @CurrentActor() actor: Actor,
+    @Headers('x-device-id') device: string | undefined,
+  ) {
+    return this.desk.stop(id, periodId, actor.id, portalDevice(device), body.note);
   }
 
   /** PASS-2b: queue the period's receipt email again (it FAILED, BOUNCED, DROPPED, was not sent, or got no answer). Audited. */

@@ -3,6 +3,7 @@
 import { useEffect, useState, useTransition } from 'react';
 import { printSticker } from '@/lib/passes-actions';
 import { qrDrawing } from '@/lib/qr';
+import { stickerNameLine, stickerVehicleLine } from '@/lib/sticker-layout';
 import type { Sticker } from '@/lib/passes-types';
 import { dayLabel } from '@/lib/reports-types';
 
@@ -17,8 +18,10 @@ import { dayLabel } from '@/lib/reports-types';
  * the page is left.
  *
  * The sticker carries the GSD and AIC logos, the brand line, a large QR, the
- * holder's name and the plate. No valid-until date: a renewal keeps the same
- * QR, so a printed date would go stale.
+ * holder's name and, on one line beneath it, the vehicle type and the plate
+ * (PASS-2c, lib/sticker-layout.ts: shrunk to fit, the plate never cut). No
+ * valid-until date: a renewal keeps the same QR, so a printed date would go
+ * stale.
  */
 export function StickerPrinter({ passId, holderName, plate, printCount }: { passId: string; holderName: string; plate: string; printCount: number }) {
   const [sticker, setSticker] = useState<Sticker | null>(null);
@@ -93,8 +96,10 @@ export function StickerPrinter({ passId, holderName, plate, printCount }: { pass
 }
 
 /** The sticker itself: black on white whatever the portal's theme, and the only thing on the printed page. */
-function StickerFace({ sticker }: { sticker: Sticker }) {
+export function StickerFace({ sticker }: { sticker: Sticker }) {
   const qr = qrDrawing(sticker.token);
+  const name = stickerNameLine(sticker.holderName);
+  const vehicle = stickerVehicleLine(sticker.vehicleCategory, sticker.plate);
   return (
     <div className="sticker-print mx-auto w-[96mm] rounded-[3mm] border border-[#000] bg-[#fff] p-[5mm] text-[#000]">
       <div className="flex items-center justify-between gap-[3mm]">
@@ -116,8 +121,20 @@ function StickerFace({ sticker }: { sticker: Sticker }) {
         <rect width={qr.size} height={qr.size} fill="#fff" />
         <path d={qr.path} fill="#000" />
       </svg>
-      <p className="mt-[2mm] text-center text-[4.6mm] font-bold">{sticker.holderName}</p>
-      <p className="mt-[1mm] text-center font-mono text-[7mm] font-bold tracking-wider">{sticker.plate}</p>
+      <p
+        data-testid="sticker-name"
+        className={`mt-[2mm] text-center font-bold leading-tight ${name.wraps ? 'break-words' : 'whitespace-nowrap'}`}
+        style={{ fontSize: `${name.sizeMm}mm` }}
+      >
+        {name.text}
+      </p>
+      <p
+        data-testid="sticker-vehicle-line"
+        className="mt-[1mm] whitespace-nowrap text-center font-mono font-bold tracking-wider"
+        style={{ fontSize: `${vehicle.sizeMm}mm` }}
+      >
+        {vehicle.text}
+      </p>
     </div>
   );
 }

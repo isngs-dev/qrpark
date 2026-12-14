@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { lagosTime, naira } from '@/lib/config-types';
 import { getPass } from '@/lib/passes';
-import { EMAIL_STATUS_BAD, EMAIL_STATUS_LABELS, LINK_REVOKE_LABELS, LINK_STATE_LABELS, MAIL_DELIVERY_TEXT, PASS_STATE_LABELS, PASS_STATE_TONES, monthsLabel, type EmailInfo, type PassView } from '@/lib/passes-types';
+import { EMAIL_STATUS_BAD, EMAIL_STATUS_LABELS, LINK_REVOKE_LABELS, LINK_STATE_LABELS, MAIL_DELIVERY_TEXT, PASS_STATE_LABELS, PASS_STATE_TONES, gatewayLabel, monthsLabel, type EmailInfo, type PassView } from '@/lib/passes-types';
 import { dayLabel, METHOD_LABELS } from '@/lib/reports-types';
 import { Refused } from '../../report-frame';
 import { Card } from '../../settings/form-bits';
@@ -10,6 +10,8 @@ import { Pill, TableWrap, Td, Th, Tr } from '../../ui';
 import { flagLabel } from '@/lib/pass-visits-types';
 import { CloseVisitForm } from '../../pass-visits/close-visit-form';
 import { AmountForm, CancelForm, CashForm, RenewForm, ResendReceiptForm, RevokeLinkForm, SendLinkForm } from './pass-forms';
+import { DeskPayPanel } from './desk-pay';
+import { BackLink } from '../../back-link';
 
 export const metadata = { title: 'Pass · QR Parking Admin' };
 
@@ -20,7 +22,8 @@ export const metadata = { title: 'Pass · QR Parking Admin' };
  * print the sticker once paid, renew, or cancel while nothing was ever paid.
  * PASS-2: email the holder a payment link (Monnify: card or bank transfer),
  * send a new one, or revoke it; the link's state and its email's answer.
- * The backend decides every one again; this page only offers them.
+ * PASS-2c: pay at the desk (desk-pay.tsx), through the server's gateway; a
+ * Back button. The backend decides every one again; this page only offers them.
  */
 export default async function PassPage({
   params,
@@ -38,6 +41,9 @@ export default async function PassPage({
   const firstPaid = p.periods.some((x) => x.status !== 'UNPAID');
   // One key per drawing of this page: a double click sends it twice, and the backend records one payment.
   const cashKey = randomUUID();
+  // PASS-2c: one key per drawing of this page for "Pay now" too: a double click opens one checkout.
+  const deskKey = randomUUID();
+  const paidPeriods = p.periods.flatMap((x) => (x.paid ? [{ id: x.id, method: x.paid.method, paidAt: x.paid.paidAt, amountKobo: x.amountKobo }] : []));
   // After "Confirm cash": the period just recorded, from the backend's own answer.
   const inside = p.insideNow ?? null;
   const visits = p.visits ?? [];
@@ -45,6 +51,7 @@ export default async function PassPage({
 
   return (
     <>
+      <BackLink fallback="/passes" />
       <p className="mb-1 text-sm"><Link href="/passes" className="text-ink-soft underline">Passes</Link></p>
       <div className="mb-5 flex flex-wrap items-center gap-3">
         <h1 className="font-display text-[21px] font-bold text-ink">{p.holderName}</h1>
@@ -138,12 +145,31 @@ export default async function PassPage({
               ) : null}
             </p>
             <div className="grid gap-5 md:grid-cols-2">
-              <CashForm passId={p.id} periodId={waiting.periodId} amountLabel={naira(waiting.amountKobo)} idempotencyKey={cashKey} />
+              {waiting.paymentPending ? (
+                <p className="text-sm text-ink-soft" data-testid="cash-blocked">
+                  Cash cannot be taken while an online payment is in progress. If the holder wants to pay cash: Stop this checkout (below), then confirm the cash.
+                </p>
+              ) : (
+                <CashForm passId={p.id} periodId={waiting.periodId} amountLabel={naira(waiting.amountKobo)} idempotencyKey={cashKey} />
+              )}
               {waiting.amountFrozen ? null : <AmountForm passId={p.id} periodId={waiting.periodId} />}
             </div>
             <PayLinkPanel pass={p} />
           </Card>
         </div>
+      ) : null}
+
+      {p.state !== 'CANCELLED' ? (
+        // Always in the same place (it draws its own card, or nothing), so it keeps its QR while the page refreshes itself, and shows PAID when it comes.
+        <DeskPayPanel
+          passId={p.id}
+          periodId={waiting?.periodId ?? null}
+          amountKobo={waiting?.amountKobo ?? null}
+          deskPay={p.deskPay ?? null}
+          online={waiting?.online ?? null}
+          paidPeriods={paidPeriods}
+          idempotencyKey={deskKey}
+        />
       ) : null}
 
       <EmailsPanel pass={p} />
@@ -244,11 +270,6 @@ export default async function PassPage({
 }
 
 /**
- * PASS-2: the period's payment link. The holder pays on Monnify (card or bank
- * transfer); the period becomes PAID only when Monnify confirms it to the
- * backend. The token is never shown: only its hash is stored.
- */
-/**
  * PASS-2b: the latest payment-link email and receipt email, each with its
  * status and time (plan section 7.5). Bounced and dropped are in red; a
  * receipt that did not reach the holder offers "Send receipt again".
@@ -292,6 +313,12 @@ function EmailsPanel({ pass: p }: { pass: PassView }) {
   );
 }
 
+/**
+ * PASS-2: the period's payment link. The holder pays on the server's gateway
+ * (PASS-2c: Paystack or Monnify; card or bank transfer); the period becomes
+ * PAID only when that gateway confirms it to the backend. The token is never
+ * shown here: only its hash is stored.
+ */
 function PayLinkPanel({ pass: p }: { pass: PassView }) {
   const waiting = p.awaitingPayment!;
   const link = p.payLink ?? null;
@@ -313,13 +340,15 @@ function PayLinkPanel({ pass: p }: { pass: PassView }) {
             ) : null}
             {link.state === 'EXPIRED' ? <span className="ml-2 text-ink-soft">It still fixes the amount until you revoke it or send a new one.</span> : null}
           </dd>
-          <dt className="text-ink-soft">Sent</dt>
+          <dt className="text-ink-soft">{link.via === 'DESK' ? 'Made' : 'Sent'}</dt>
           <dd>{lagosTime(link.createdAt)} by {link.createdBy}</dd>
           <dt className="text-ink-soft">Works until</dt>
           <dd>{lagosTime(link.expiresAt)}</dd>
           <dt className="text-ink-soft">Email</dt>
           <dd>
-            {link.email ? (
+            {link.via === 'DESK' ? (
+              <span data-testid="link-desk">Shown at the desk (no email)</span>
+            ) : link.email ? (
               <span className={EMAIL_STATUS_BAD.has(link.email.status) ? 'font-medium text-bad' : ''}>
                 {EMAIL_STATUS_LABELS[link.email.status]}
               </span>
@@ -336,7 +365,9 @@ function PayLinkPanel({ pass: p }: { pass: PassView }) {
         </dl>
       )}
       {waiting.paymentPending ? (
-        <p className="mb-3 text-sm text-pending">An online payment was started and is waiting for Monnify. Nothing can be sent or changed until it ends.</p>
+        <p className="mb-3 text-sm text-pending">
+          An online payment was started and is waiting for {gatewayLabel(waiting.online?.provider)}. Nothing can be sent or changed until it ends.
+        </p>
       ) : null}
       <div className="grid gap-5 md:grid-cols-2">
         {waiting.paymentPending ? null : p.mailDelivery === 'off' ? (

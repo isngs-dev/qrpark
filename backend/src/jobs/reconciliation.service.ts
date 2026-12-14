@@ -3,7 +3,7 @@ import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { GATEWAY_PAYMENTS, SettlementService } from '../payments/settlement.service';
-import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES } from './verify-schedule';
+import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES, PAYSTACK_PASS_LATE_HOURS, PAYSTACK_PASS_RECHECK_MINUTES } from './verify-schedule';
 import { redisConnection } from './redis-connection';
 
 /**
@@ -125,7 +125,7 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
    * the booth before this check fired): asked again (T8).
    */
   async verifyOne(reference: string): Promise<void> {
-    // PASS-2: ticket payments and pass link payments (Monnify), with the same protections.
+    // PASS-2: ticket payments and pass payments (PASS-2c: either gateway), with the same protections.
     const payment = await this.prisma.payment.findFirst({ where: { reference, ...GATEWAY_PAYMENTS }, select: { status: true } });
     if (!payment) return;
     if (payment.status === 'PENDING') return this.settlement.verifyAndApply(reference);
@@ -136,7 +136,7 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
   async sweep(): Promise<void> {
     const siteId = await this.site.getId();
     const stale = await this.prisma.payment.findMany({
-      // PASS-2: ticket payments and pass link payments (Monnify).
+      // PASS-2: ticket payments and pass payments (PASS-2c: either gateway).
       where: { siteId, status: 'PENDING', ...GATEWAY_PAYMENTS, createdAt: { lt: new Date(Date.now() - VERIFY_FALLBACK_MS) } },
       orderBy: { createdAt: 'asc' },
       select: { reference: true },
@@ -158,12 +158,18 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     // (verifyEnded re-checks the time on the database clock). PAY-2: a Monnify
     // one also until MONNIFY_LATE_UNTIL_MINUTES after it was created (its
     // checkout lives 40 minutes).
+    // PASS-2c: an ended Paystack pass payment is re-checked until PAYSTACK_PASS_LATE_HOURS after it was
+    // created (its transfer account may live that long), once in each PAYSTACK_PASS_RECHECK_MINUTES of its
+    // age: the sweep runs every 2 minutes, so the first 2 minutes of each block pick it up.
     const ended = await this.prisma.$queryRaw<Array<{ reference: string }>>`
       SELECT reference FROM payment
        WHERE site_id = ${siteId}::uuid AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')
-         AND (ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider = 'MONNIFY'))
+         AND (ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider IS NOT NULL))
          AND (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
-              OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int)))
+              OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int))
+              OR (provider = 'PAYSTACK' AND pass_period_id IS NOT NULL
+                  AND created_at >= now() - make_interval(hours => ${PAYSTACK_PASS_LATE_HOURS}::int)
+                  AND mod(floor(extract(epoch FROM now() - created_at) / 60)::int, ${PAYSTACK_PASS_RECHECK_MINUTES}::int) < 2))
        ORDER BY updated_at ASC
        LIMIT 200`;
     for (const { reference } of ended) {

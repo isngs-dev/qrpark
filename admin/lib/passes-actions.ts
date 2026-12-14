@@ -13,6 +13,7 @@ import {
   sizeLabel,
   sniffReceipt,
   type CustomerCategory,
+  type DeskPayOpened,
   type PassView,
   type Sticker,
 } from './passes-types';
@@ -260,4 +261,67 @@ export async function printSticker(passId: string): Promise<{ ok: true; sticker:
   if (!result.ok) return { ok: false, error: result.message };
   revalidatePath(`/passes/${passId}`);
   return { ok: true, sticker: result.data };
+}
+
+// ------------------------------------------------------------- pay at the desk (PASS-2c)
+
+/**
+ * "Pay by card or bank transfer now": one pay link, shown at the desk (never
+ * emailed), and one checkout with the server's gateway. The key comes with
+ * the page, so a double click opens one checkout; a second answer for the
+ * same key carries no token. The answer goes straight to the panel's state,
+ * like printSticker's: the token is never put in a URL, a cookie, browser
+ * storage or a log, and the backend answer is no-store.
+ */
+export async function payNow(
+  passId: string,
+  periodId: string,
+  idempotencyKey: string,
+): Promise<{ ok: true; opened: DeskPayOpened } | { ok: false; error: string }> {
+  if (!isId(passId) || !isId(periodId) || !isId(idempotencyKey)) return { ok: false, error: 'Unknown pass.' };
+  const result = await api<DeskPayOpened>(`/admin/passes/${passId}/periods/${periodId}/pay-now`, { method: 'POST', body: { idempotencyKey } });
+  if (!result.ok) return { ok: false, error: result.message };
+  revalidatePath(`/passes/${passId}`);
+  const { token, payUrl, checkoutUrl, provider, amountKobo, expiresAt, state, message } = result.data;
+  return { ok: true, opened: { token, payUrl, checkoutUrl, provider, amountKobo, expiresAt, state, message } };
+}
+
+/** "Check payment now": asks the gateway once (at most every 10 seconds); only its answer changes anything. */
+export async function checkPaymentNow(passId: string, periodId: string): Promise<{ ok: boolean; message: string }> {
+  if (!isId(passId) || !isId(periodId)) return { ok: false, message: 'Unknown pass.' };
+  const result = await api<{ queued: boolean; message: string }>(`/admin/passes/${passId}/periods/${periodId}/check-payment`, { method: 'POST' });
+  if (!result.ok) return { ok: false, message: result.message };
+  revalidatePath(`/passes/${passId}`);
+  return { ok: true, message: result.data.message };
+}
+
+/**
+ * "Stop this checkout" (after the confirmation): the backend asks the gateway
+ * first. Paid -> the period is PAID; no answer -> nothing changes; unpaid ->
+ * the payment ends and its link stops. Audited, with the optional note.
+ */
+export async function stopCheckout(passId: string, periodId: string, note: string): Promise<{ ok: boolean; result?: 'PAID' | 'STOPPED'; message: string }> {
+  if (!isId(passId) || !isId(periodId)) return { ok: false, message: 'Unknown pass.' };
+  const clean = note.trim().slice(0, 200);
+  const result = await api<{ result: 'PAID' | 'STOPPED'; message: string }>(`/admin/passes/${passId}/periods/${periodId}/checkout/stop`, {
+    method: 'POST',
+    body: clean ? { note: clean } : {},
+  });
+  if (!result.ok) return { ok: false, message: result.message };
+  refresh(passId);
+  return { ok: true, result: result.data.result, message: result.data.message };
+}
+
+/**
+ * PASS-2c: "Send test email" (Settings). The backend decides who it may go
+ * to, counts it, sends ONE fixed message and audits it. Its answer is said
+ * as it is: sent (accepted), refused, or off.
+ */
+export async function sendTestEmail(_p: ActionState, form: FormData): Promise<ActionState> {
+  const to = text(form, 'to');
+  if (!to) return { error: 'Type the address to send to.' };
+  const result = await api<{ result: 'sent' | 'refused' | 'off'; message: string }>('/admin/mail/test', { method: 'POST', body: { to } });
+  if (!result.ok) return { error: result.message };
+  revalidatePath('/settings/email');
+  return result.data.result === 'sent' ? { saved: result.data.message } : { error: result.data.message };
 }

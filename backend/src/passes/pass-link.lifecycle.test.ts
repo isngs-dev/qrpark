@@ -32,7 +32,11 @@ let regularId: string;
 const saved = { provider: process.env.PAYMENT_PROVIDER };
 
 before(async () => {
+  // PASS-2c: a pass payment follows PAYMENT_PROVIDER now; these tests prove the MONNIFY path (PASS-2a),
+  // so they run with monnify. The Paystack path is proven in pass-desk.lifecycle.test.ts.
   t = await bootTestApp({ captureLogs: true });
+  // After boot: start-up with monnify would need Monnify's settings; the fake Monnify is installed by bootTestApp.
+  process.env.PAYMENT_PROVIDER = 'monnify';
   mail = installFakeMail(t.app);
   settlement = t.app.get(SettlementService);
   jobs = t.app.get(ReconciliationService);
@@ -197,7 +201,8 @@ test('PL1 the database refuses an online pass payment confirmed without Monnify\
   const { periodId, payment } = await openCheckout();
   await assert.rejects(
     t.prisma.$executeRawUnsafe(`UPDATE payment SET status = 'SUCCESS', method = 'CARD', paid_at = now() WHERE id = $1::uuid`, payment.id),
-    /confirmed only with Monnify's verify answer/,
+    // PASS-2c (0013): the guard names the payment's own gateway now.
+    /confirmed only with its own gateway's verify answer/,
   );
   await assert.rejects(
     t.prisma.$executeRawUnsafe(`UPDATE pass_period SET status = 'PAID', paid_payment_id = $2::uuid WHERE id = $1::uuid`, periodId, payment.id),
@@ -519,20 +524,27 @@ test('PL13 side by side: a ticket\'s and a pass link\'s Monnify payment get the 
       'wrong-source', 'wrong-provider', 'settled', 'settled',
     ]);
   } finally {
-    if (saved.provider === undefined) delete process.env.PAYMENT_PROVIDER;
-    else process.env.PAYMENT_PROVIDER = saved.provider;
+    process.env.PAYMENT_PROVIDER = 'monnify';
   }
 });
 
-test('PL14 a pass link always uses Monnify, even when PAYMENT_PROVIDER is paystack', async () => {
+test('PL14 (PASS-2c, owner 2026-12-12) a pass link follows PAYMENT_PROVIDER: paystack -> a Paystack checkout (card and bank_transfer, the anonymous address, kobo); monnify -> Monnify', async () => {
   process.env.PAYMENT_PROVIDER = 'paystack';
   try {
     const { payment } = await openCheckout();
-    assert.equal(payment.provider, 'MONNIFY');
-    assert.ok(!t.paystack.initCalls.some((x) => x.reference === payment.reference));
+    assert.equal(payment.provider, 'PAYSTACK');
+    assert.equal(payment.method, 'ONLINE');
+    const init = t.paystack.initCalls.find((x) => x.reference === payment.reference);
+    assert.ok(init, 'Paystack was asked');
+    assert.deepEqual(init.channels, ['card', 'bank_transfer']);
+    assert.equal(init.email, 'walkin@gsds.com.ng');
+    assert.equal(init.amountKobo, payment.amountKobo);
+    assert.ok(!t.monnify.initCalls.some((x) => x.reference === payment.reference));
+    process.env.PAYMENT_PROVIDER = 'monnify';
+    const m = (await openCheckout()).payment;
+    assert.equal(m.provider, 'MONNIFY');
   } finally {
-    if (saved.provider === undefined) delete process.env.PAYMENT_PROVIDER;
-    else process.env.PAYMENT_PROVIDER = saved.provider;
+    process.env.PAYMENT_PROVIDER = 'monnify';
   }
 });
 

@@ -75,6 +75,12 @@ const ROUTES: Record<string, Access> = {
   'POST /admin/passes/:id/periods/:periodId/link/revoke': ADMIN,
   // PASS-2b: send the receipt email again; SendGrid's signed events (refused without a valid signature).
   'POST /admin/passes/:id/periods/:periodId/receipt-email': ADMIN,
+  // PASS-2c: pay at the desk, check now, stop a checkout; the admin's test email.
+  'POST /admin/passes/:id/periods/:periodId/pay-now': ADMIN,
+  'POST /admin/passes/:id/periods/:periodId/check-payment': ADMIN,
+  'POST /admin/passes/:id/periods/:periodId/checkout/stop': ADMIN,
+  'GET /admin/mail/test': ADMIN,
+  'POST /admin/mail/test': ADMIN,
   'POST /sendgrid/events': 'SIGNED',
   // PASS-3: pass visits, and the gates for the PASS-3 app.
   'GET /admin/pass-visits': ADMIN,

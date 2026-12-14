@@ -16,7 +16,8 @@ import { isUniqueViolation } from '../tickets/ticket-issuer';
 import { newPaymentReference } from '../tickets/ticket-codes';
 import { ReceiptStore } from './receipt-store';
 import { markPassPeriodPaid } from './pass-paid';
-import { EMAIL_ANSWER_MINUTES } from './pass-links';
+import { EMAIL_ANSWER_MINUTES, deskPayAvailability } from './pass-links';
+import { GatewayRegistry } from '../gateways/payment-gateway';
 import { mailDelivery } from '../mail/mail.service';
 import { RECEIPT_ANSWER_MINUTES, RECEIPT_RESENDABLE } from '../mail/receipt-mail.service';
 import {
@@ -64,7 +65,12 @@ const LIST_LIMIT = 1000;
 /** "Expiring" in the list: valid until within this many days. */
 const EXPIRING_DAYS = 7;
 
-export type PassListFilter = 'all' | 'unpaid' | 'link' | 'sticker' | 'active' | 'expiring' | 'expired' | 'cancelled';
+/**
+ * PASS-2c: 'all' hides cancelled passes (they are never deleted: the audit
+ * trail, their payments and the plate's history point at them); 'cancelled'
+ * shows only them; 'everything' shows both.
+ */
+export type PassListFilter = 'all' | 'unpaid' | 'link' | 'sticker' | 'active' | 'expiring' | 'expired' | 'cancelled' | 'everything';
 
 type Tx = Prisma.TransactionClient;
 
@@ -119,6 +125,7 @@ export class PassesService {
     private readonly site: SiteService,
     private readonly audit: AuditService,
     private readonly receipts: ReceiptStore,
+    private readonly gateways: GatewayRegistry,
   ) {}
 
   // ------------------------------------------------------ customer categories
@@ -328,7 +335,11 @@ export class PassesService {
   async list(filter: PassListFilter = 'all', q?: string) {
     const siteId = await this.site.getId();
     const today = await this.today();
-    const where: Prisma.PassWhereInput = { siteId };
+    // PASS-2c: cancelled or not is decided in the query, so the limit counts only what is shown.
+    const where: Prisma.PassWhereInput = {
+      siteId,
+      ...(filter === 'cancelled' ? { cancelledAt: { not: null } } : filter === 'everything' ? {} : { cancelledAt: null }),
+    };
     const term = q?.trim();
     if (term) {
       const plate = term.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
@@ -370,9 +381,18 @@ export class PassesService {
     const row = await this.prisma.pass.findFirst({ where: { id, siteId }, select: PASS_FULL });
     if (!row) throw new NotFoundException('Unknown pass');
     const v = this.view(row, await this.today());
+    const waiting = v.awaitingPayment;
+    const gateway = this.gateways.current();
     return {
       ...v,
-      payLink: v.awaitingPayment ? await this.payLink(v.awaitingPayment.periodId) : null,
+      // PASS-2c: the period's online payment in progress (its gateway, when, and whether it was opened at the desk).
+      awaitingPayment: waiting ? { ...waiting, online: await this.onlinePayment(waiting.periodId) } : null,
+      // PASS-2c: whether "Pay by card or bank transfer now" can be offered, and why not.
+      deskPay:
+        waiting && v.state !== 'CANCELLED'
+          ? deskPayAvailability({ provider: gateway.provider, configured: gateway.isConfigured() }, process.env.PASS_PAY_URL?.trim() || null, waiting.amountKobo)
+          : null,
+      payLink: waiting ? await this.payLink(waiting.periodId) : null,
       emails: await this.emails(id),
       // PASS-2b: "off" -> the portal says email is off on this server.
       mailDelivery: mailDelivery(process.env),
@@ -422,17 +442,27 @@ export class PassesService {
    * may have stopped between saving the link and sending it. That link stays
    * live (the admin revokes it or sends a new one); see docs/pass-flow.md.
    */
+  /** PASS-2c: the period's PENDING online payment, if any: never its reference or checkout address. */
+  private async onlinePayment(periodId: string) {
+    const [p] = await this.prisma.$queryRaw<Array<{ provider: string; created_at: Date; via: string | null; past_window: boolean }>>`
+      SELECT p.provider::text AS provider, p.created_at, l.via::text AS via,
+             (p.created_at < now() - interval '40 minutes') AS past_window
+        FROM payment p LEFT JOIN pass_pay_link l ON l.id = p.pass_pay_link_id
+       WHERE p.pass_period_id = ${periodId}::uuid AND p.status = 'PENDING' AND p.provider IS NOT NULL`;
+    return p ? { provider: p.provider, startedAt: p.created_at, via: p.via ?? 'EMAIL', checkoutExpired: p.past_window } : null;
+  }
+
   private async payLink(periodId: string) {
     const [l] = await this.prisma.$queryRaw<
       Array<{
         id: string; created_at: Date; expires_at: Date; expired: boolean; open_count: number; first_opened_at: Date | null;
-        used_at: Date | null; revoked_at: Date | null; revoked_reason: string | null;
+        used_at: Date | null; revoked_at: Date | null; revoked_reason: string | null; via: string;
         created_by: string; created_by_deleted: Date | null; revoked_by: string | null; revoked_by_deleted: Date | null;
         e_status: string | null; e_at: Date | null; e_error: string | null; e_stale: boolean | null;
       }>
     >`
       SELECT l.id::text, l.created_at, l.expires_at, (now() >= l.expires_at) AS expired, l.open_count, l.first_opened_at,
-             l.used_at, l.revoked_at, l.revoked_reason::text AS revoked_reason,
+             l.used_at, l.revoked_at, l.revoked_reason::text AS revoked_reason, l.via::text AS via,
              cu.name AS created_by, cu.deleted_at AS created_by_deleted, ru.name AS revoked_by, ru.deleted_at AS revoked_by_deleted,
              e.status::text AS e_status, e.updated_at AS e_at, e.error_category AS e_error,
              (e.created_at < now() - make_interval(mins => ${EMAIL_ANSWER_MINUTES}::int)) AS e_stale
@@ -449,6 +479,8 @@ export class PassesService {
     const emailStatus = l.e_status === 'SENDING' && l.e_stale ? 'NO_ANSWER' : l.e_status;
     return {
       state,
+      // PASS-2c: EMAIL, or DESK (shown at the desk as a QR; no email).
+      via: l.via,
       createdAt: l.created_at,
       createdBy: who({ name: l.created_by, deletedAt: l.created_by_deleted }),
       expiresAt: l.expires_at,

@@ -236,7 +236,8 @@ test('PASS-1: the QR is drawn in the page by the bundled library, never by an ou
   const importers = all.filter((f) => /from 'qrcode-generator'/.test(f.text)).map((f) => f.path);
   assert.deepEqual(importers, ['lib/qr.ts'], 'only lib/qr.ts imports the QR library');
   const drawers = all.filter((f) => /\bqrDrawing\(/.test(f.text) && f.path !== 'lib/qr.ts').map((f) => f.path);
-  assert.deepEqual(drawers, [STICKER], 'only the sticker printer draws a QR');
+  // PASS-2c: the desk panel draws the pay link's QR in the page, with the same library (tests/pass-desk.test.ts P1, P3).
+  assert.deepEqual(drawers, ['app/(portal)/passes/[id]/desk-pay.tsx', STICKER], 'only the sticker printer and the desk panel draw a QR');
   // No QR service, no image or data URL made from the code: the token never leaves the page in a request.
   const services = lines.filter((l) => /(qrserver|chart\.googleapis|quickchart|goqr|qr-code-generator|api\.qr|createDataURL|createImgTag|toDataURL)/i.test(l.line));
   assert.equal(services.length, 0, where(services));

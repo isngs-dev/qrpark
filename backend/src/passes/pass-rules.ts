@@ -126,3 +126,10 @@ export function passState(
   const covered = paid.some((p) => isoDay(p.startDate)! <= today && today <= isoDay(p.endDate)!);
   return { state: covered ? 'ACTIVE' : 'EXPIRED', validUntil };
 }
+
+const LAGOS_CLOCK = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+/** PASS-2c: a time as the portal says it, "14:05" in Lagos. */
+export function lagosClock(at: Date): string {
+  return LAGOS_CLOCK.format(at);
+}

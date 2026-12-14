@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { BackLink } from '../../back-link';
 import { getCategories, getSettings } from '@/lib/config';
 import { getCustomerCategories } from '@/lib/passes';
 import { Refused } from '../../report-frame';
@@ -15,6 +16,7 @@ export default async function NewPassPage() {
 
   return (
     <>
+      <BackLink fallback="/passes" />
       <p className="mb-1 text-sm"><Link href="/passes" className="text-ink-soft underline">Passes</Link></p>
       <h1 className="font-display text-[21px] font-bold text-ink">New pass</h1>
       <p className="mb-5 mt-1 max-w-2xl text-[12.5px] text-ink-soft">

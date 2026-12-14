@@ -40,6 +40,7 @@ let vehicleCategoryId: string;
 let regularId: string;
 let eventKey: KeyObject;
 const savedEventKey = process.env.SENDGRID_EVENT_PUBLIC_KEY;
+const savedProvider = process.env.PAYMENT_PROVIDER;
 
 before(async () => {
   t = await bootTestApp({ captureLogs: true });
@@ -55,12 +56,17 @@ before(async () => {
   const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   eventKey = pair.privateKey;
   process.env.SENDGRID_EVENT_PUBLIC_KEY = pair.publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  // PASS-2c: a pass payment follows PAYMENT_PROVIDER; these receipts are for Monnify-paid periods (as in PASS-2b).
+  // Set after boot: start-up with monnify would need Monnify's settings.
+  process.env.PAYMENT_PROVIDER = 'monnify';
 });
 after(async () => {
   await receipts?.onModuleDestroy();
   await t?.close();
   if (savedEventKey === undefined) delete process.env.SENDGRID_EVENT_PUBLIC_KEY;
   else process.env.SENDGRID_EVENT_PUBLIC_KEY = savedEventKey;
+  if (savedProvider === undefined) delete process.env.PAYMENT_PROVIDER;
+  else process.env.PAYMENT_PROVIDER = savedProvider;
 });
 beforeEach(() => {
   mail.answer = () => ({ ok: true, messageId: `fake-${mail.sent.length}` });

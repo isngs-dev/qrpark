@@ -232,7 +232,7 @@ period. Exactly one subject (`payment_one_subject_check`).
 | authorization_url, access_code | text | yes | Card only: the gateway's checkout (Paystack's, or Monnify's `checkoutUrl`); `access_code` is Paystack's only. Returned to the operator only while PENDING. Never logged |
 | gateway_reference | text | yes | PAY-2. Monnify only: its `transactionReference`. Reconciliation only; never a credential, never in a QR. May be set once, then never changes (`payment_guard`) |
 | gateway_event | jsonb | yes | PAY-2. Monnify only: its last verified answer, allow-listed fields only (`paymentStatus`, `amountPaid`, `totalPayable`, `paymentReference`, `transactionReference`, `paidOn`, `paymentMethod`, `currency`); never card details. Never logged |
-| paystack_event | jsonb | yes | Card only, Paystack only: the last verified Paystack payload, with `authorization.authorization_code` removed. Never logged |
+| paystack_event | jsonb | yes | Paystack only: the last verified Paystack payload, with `authorization.authorization_code` removed. PASS-2c: for a pass payment the settlement adds `qrpark_confirmed_by: "verify"` when it confirms it from Paystack's verify answer (a key Paystack never sends; one arriving in an answer is dropped first). Never logged |
 | paid_at | timestamptz | yes | Backend time when SUCCESS was recorded. `payment_paid_at_iff_success_check`: set if and only if SUCCESS |
 | paystack_paid_at | timestamptz | yes | Card only: Paystack's own paid time. Reconciliation only, never used for validity |
 | attention_reason | payment_attention_reason | yes | 0008, TRANSFER-1. Set when Monnify reports money we did not accept (from a verify answer, or a signed REJECTED_PAYMENT webhook). Monnify payments only, never on SUCCESS or DUPLICATE, so never revenue; a marked payment is never settled. Never removed |
@@ -249,9 +249,9 @@ Rules:
 - `payment_one_success_per_pass_period`, `payment_one_pending_per_pass_period` (0009): `UNIQUE (pass_period_id) WHERE status = 'SUCCESS'` / `'PENDING'`.
 - `payment_one_subject_check` (0009): exactly one of `ticket_id`, `pass_period_id`. `payment_gate_iff_ticket_check`: a booth if and only if a ticket.
 - `payment_pass_insert_guard` (0009, BEFORE INSERT): a pass payment is taken by an ADMIN, for an UNPAID period of a pass of the same site that is not cancelled.
-- PASS-2 (0011): settlement, the delayed checks, the late check and the sweep take pass payments too, only Monnify ones (`ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider = 'MONNIFY')`); the booth never sees them.
+- PASS-2 (0011): settlement, the delayed checks, the late check and the sweep take pass payments too, only Monnify ones (`ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider = 'MONNIFY')`); the booth never sees them. PASS-2c: pass payments of either gateway (`pass_period_id IS NOT NULL AND provider IS NOT NULL`), each checked with its own; an ended Paystack pass payment is re-checked for 8 hours.
 - `payment_pass_link_check` (0011): a pass payment that is not CASH has a `pass_pay_link_id`; a CASH pass payment and a ticket payment have none.
-- `payment_pass_online_guard` (0011, BEFORE UPDATE): `pass_pay_link_id` never changes; an online pass payment becomes SUCCESS or DUPLICATE only with provider MONNIFY and `gateway_event` stored (Monnify's verify answer, written by settlement).
+- `payment_pass_online_guard` (0011, BEFORE UPDATE): `pass_pay_link_id` never changes; an online pass payment becomes SUCCESS or DUPLICATE only with provider MONNIFY and `gateway_event` stored (Monnify's verify answer, written by settlement). 0013: or provider PAYSTACK and `paystack_event ->> 'qrpark_confirmed_by'` = `verify` (Paystack's verify answer, marked by settlement; a webhook body stored as it came has no mark, so the release before PASS-2c cannot settle a Paystack pass payment after a code-only rollback; `coalesce` keeps the test false, never NULL, when there is no mark).
 - `payment_cash_check`: a cash payment is SUCCESS and carries no gateway field:
   no Paystack field, and (0007) no `provider`, `gateway_reference` or `gateway_event`.
 - `payment_duplicate_check` (0007, widened in 0008): DUPLICATE is a CARD or
@@ -260,10 +260,11 @@ Rules:
 - `payment_provider_iff_not_cash` (0008, replacing 0007's `payment_provider_iff_card`):
   `provider` is set if and only if the method is not CASH.
 - `payment_method_provider_check` (0008): ONLINE and TRANSFER only on MONNIFY;
-  a PAYSTACK payment is CARD.
+  a PAYSTACK payment is CARD. 0013: a PAYSTACK **pass** payment may be ONLINE
+  (until confirmed) and TRANSFER too; a PAYSTACK ticket payment stays CARD.
 - `payment_online_unconfirmed_check` (0008): ONLINE is never SUCCESS or DUPLICATE.
   `payment_transfer_confirmed_check` (0008): TRANSFER only as SUCCESS or DUPLICATE.
-- `payment_attention_check` (0008): reason and time together; MONNIFY only;
+- `payment_attention_check` (0008): reason and time together; MONNIFY only (0013: or a PAYSTACK pass payment);
   never on SUCCESS or DUPLICATE; the amount only with a reason, ≥ 0; handled
   time and admin together, only on a marked payment; a note only once handled.
 - `payment_provider_answer_check`, `payment_provider_gateway_check` (0007):
@@ -422,10 +423,11 @@ Rules:
 
 Index: `(id, amount_kobo)` UNIQUE (target of the payment's amount key).
 
-## pass_pay_link (PASS-2, 0011)
+## pass_pay_link (PASS-2, 0011; PASS-2c, 0013)
 
-A payment link emailed to a pass holder, for one period. The token itself is
-never stored: only its SHA-256.
+A payment link for one period: emailed to the pass holder, or (PASS-2c)
+shown at the desk as a QR. The token itself is never stored: only its
+SHA-256.
 
 | Column | Type | Null | Constraint / note |
 |---|---|---|---|
@@ -438,29 +440,31 @@ never stored: only its SHA-256.
 | expires_at | timestamptz | no | `created_at` + 24 hours, set by the database (`pass_pay_link_expiry_check`, `pass_pay_link_guard`) |
 | open_count, first_opened_at | integer, timestamptz | no, yes | The open hint (a hint only: mail scanners open links too). Only grows; `first_opened_at` set once (`pass_pay_link_open_count_check`, `pass_pay_link_guard`) |
 | used_at | timestamptz | yes | Set when the period is paid (cash or online) |
-| revoked_at, revoked_by, revoked_reason | timestamptz, uuid, pass_pay_link_revoke_reason | yes | Set together (`pass_pay_link_revoked_check`; `revoked_by` required for ADMIN and REPLACED). `pass_pay_link_used_or_revoked_check`: never both used and revoked |
+| revoked_at, revoked_by, revoked_reason | timestamptz, uuid, pass_pay_link_revoke_reason | yes | Set together (`pass_pay_link_revoked_check`; `revoked_by` required for ADMIN, REPLACED and, 0013, CHECKOUT_STOPPED: an admin stopped the checkout, or the gateway refused to start a desk checkout). `pass_pay_link_used_or_revoked_check`: never both used and revoked |
+| via | pass_pay_link_via | no | 0013. EMAIL (default: emailed) or DESK (shown at the desk by Pay now, never emailed). Never changes (`pass_pay_link_guard`) |
 
 Rules:
 - `pass_pay_link_one_live_per_period`: `UNIQUE (pass_period_id) WHERE revoked_at IS NULL AND used_at IS NULL`.
 - `pass_pay_link_guard` (BEFORE INSERT, UPDATE, DELETE): an insert only by an
   ADMIN, for an UNPAID period of a pass not cancelled, of the same site (the
   period row locked); the times are the database's. Then the identity
-  (period, site, hash, creator, times) never changes; a used or revoked link
+  (period, site, hash, creator, times, and 0013 `via`) never changes; a used or revoked link
   never changes; the open hint only grows; never deleted.
 
-## email_message (PASS-2, 0011; PASS-2b, 0012)
+## email_message (PASS-2, 0011; PASS-2b, 0012; PASS-2c, 0013)
 
 One email the system sent or tried to send. Never the address, the subject,
-the body or a token (the address is the pass's).
+the body or a token (the address is the pass's; a test email's address is in
+its audit row only).
 
 | Column | Type | Null | Constraint / note |
 |---|---|---|---|
 | id | uuid | no | PK |
 | site_id | uuid | no | FK → site |
-| pass_id | uuid | no | (pass_id, site_id) → pass (id, site_id) |
+| pass_id | uuid | yes | (pass_id, site_id) → pass (id, site_id). 0013: NULL exactly for a MAIL_TEST row (`email_message_test_kind_check`) |
 | pass_pay_link_id | uuid | yes | FK → pass_pay_link. `email_message_link_kind_check`: set if and only if `kind` is PASS_LINK |
 | payment_id | uuid | yes | 0012. FK → payment. `email_message_receipt_kind_check`: set if and only if `kind` is PASS_RECEIPT; on insert, a SUCCESS payment of a period of the row's own pass, on its site (`email_message_guard`) |
-| kind | email_kind | no | |
+| kind | email_kind | no | PASS_LINK, PASS_RECEIPT, 0013 MAIL_TEST (the admin's test email: `email_message_test_bare_check`, no link and no payment) |
 | status | email_status | no | default SENDING |
 | provider_message_id | text | yes | The mail service's id, when it accepted it |
 | error_category | text | yes | A short category (`timeout`, `refused`, …), never the service's text |
@@ -578,3 +582,4 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0010_pass_gates` | PASS-3 | Gates. `scan_kind` gains ENTRY; `scan_result` the pass results; `audit_action` PASS_VISIT_CLOSED; new enum `pass_unmatched_exit`; function `pass_valid_on`; table `pass_visit` with its checks, `pass_visit_one_open`, indexes and guards; `scan_event.pass_id` with its key and index; `scan_event_result_by_kind_check` and `scan_event_ticket_by_result_check` rebuilt (the same rule for ticket results), `scan_event_pass_by_result_check` added; `token_unique_across_tables` on `ticket` and `pass_token` (the migration stops if a token is already in both). New values are compared as text, so one file is enough. Adds only: existing scan rows meet the rebuilt checks unchanged |
 | `0011_pass_pay_link` | PASS-2a | Pass payment link. Table `pass_pay_link` (one live link per period, its guard; the 24-hour expiry set by the database); table `email_message`; `payment.pass_pay_link_id` with `payment_pass_link_check` and `payment_pass_online_guard`; `pass_period_guard` also freezes the amount while a link is live; enums `pass_pay_link_revoke_reason`, `email_kind`, `email_status`; `audit_action` PASS_LINK_SENT, PASS_LINK_REVOKED, PASS_ONLINE_PAID; `gate (id, site_id)` unique and the pass-visit gate keys with the site (a one-time check stops the migration if a visit's gate is of another site). Adds only |
 | `0012_pass_mail` | PASS-2b | Real mail. `email_kind` PASS_RECEIPT; `email_status` DELIVERED, BOUNCED, DROPPED, DEFERRED, NOT_SENT; `audit_action` PASS_RECEIPT_EMAIL_RESENT; `email_message.last_event_at`; `email_message.payment_id` with its key, index and `email_message_receipt_kind_check`; trigger `email_message_guard`. New values are compared as text inside the migration (a value added in a transaction cannot be used before it commits). Adds only: existing email rows meet the new rules unchanged |
+| `0013_pass_desk_pay` | PASS-2c | Pay at the desk, Paystack pass payments, the test email. `pass_pay_link_revoke_reason` gains CHECKOUT_STOPPED (`pass_pay_link_revoked_check` re-added: it needs `revoked_by`); new enum `pass_pay_link_via` (EMAIL, DESK) and `pass_pay_link.via` (default EMAIL; `pass_pay_link_guard` replaced so it never changes); `email_kind` MAIL_TEST, `email_message.pass_id` nullable with `email_message_test_kind_check` (no pass exactly for MAIL_TEST) and `email_message_test_bare_check` (a test email has no link or payment); `audit_action` PASS_DESK_PAY_OPENED, PASS_DESK_PAY_STOPPED, PASS_PAYMENT_CHECK_ASKED, MAIL_TEST_SENT. For PAYSTACK **pass** payments only: `payment_method_provider_check` allows ONLINE and TRANSFER (a Paystack ticket payment stays CARD), `payment_attention_check` allows the attention list, `payment_guard` lets the method change once when its gateway confirms it, and `payment_pass_online_guard` needs the payment's own gateway's stored answer (`gateway_event` for Monnify, `paystack_event` with the settlement's `qrpark_confirmed_by = verify` mark for Paystack). New values are compared as text. Adds only: existing rows meet every new rule unchanged |

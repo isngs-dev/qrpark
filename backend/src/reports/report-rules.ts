@@ -266,6 +266,12 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   PASS_ONLINE_PAID: ['plate', 'periodSeq', 'amountKobo', 'method', 'reference', 'startDate', 'endDate'],
   // PASS-2b: never the address, the subject or the body.
   PASS_RECEIPT_EMAIL_RESENT: ['plate', 'periodSeq'],
+  // PASS-2c: never the link's token, the pay address or the checkout address.
+  PASS_DESK_PAY_OPENED: ['plate', 'periodSeq', 'amountKobo', 'provider', 'expiresAt', 'replaced', 'device'],
+  PASS_DESK_PAY_STOPPED: ['plate', 'periodSeq', 'reference', 'provider', 'gatewayAnswer', 'device', 'note'],
+  PASS_PAYMENT_CHECK_ASKED: ['plate', 'periodSeq', 'reference', 'device'],
+  // The test email's address (our own domain, or one the server administrator allowed): admins only.
+  MAIL_TEST_SENT: ['to', 'result', 'device'],
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_FIELDS);

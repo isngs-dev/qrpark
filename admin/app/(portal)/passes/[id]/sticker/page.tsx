@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { BackLink } from '../../../back-link';
 import { getPass } from '@/lib/passes';
 import { Refused } from '../../../report-frame';
 import { StickerPrinter } from './sticker-printer';
@@ -18,6 +19,7 @@ export default async function StickerPage({ params }: { params: Promise<{ id: st
 
   return (
     <>
+      <BackLink fallback={`/passes/${p.id}`} />
       <p className="mb-1 text-sm print:hidden">
         <Link href="/passes" className="text-ink-soft underline">Passes</Link>
         <span className="text-ink-soft"> / </span>

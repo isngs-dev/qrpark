@@ -72,23 +72,36 @@ nothing printable, until its payment is confirmed.
 
 ### Payment
 
-Three ways, chosen by the admin in the portal:
+Four ways, chosen by the admin in the portal:
 
 1. Card link (PASS-2): the customer gets an email with OUR payment link, valid
    24 hours, for one period (each renewal gets its own link). Opening it shows
    the first name, the surname's initial, the plate masked and the amount;
-   only its Pay button opens ONE Monnify checkout (card and bank transfer),
-   whatever gateway the booth uses. A new checkout is made only after Monnify
-   confirms the earlier one is unpaid and past its late-check window. If the 24
+   only its Pay button opens ONE checkout (card and bank transfer) with the
+   server's gateway, the same as the booth's (PASS-2c: Paystack now, or
+   Monnify). A new checkout is made only after the gateway confirms the
+   earlier one is unpaid and 45 minutes have passed, or after an admin
+   stopped it. If the 24
    hours pass unpaid, or the email did not go, the admin presses "Send a new
    link"; the old link stops working (no double charge). "Revoke link" stops
    it without a new one. The pass page shows the link, its email (accepted,
    refused, or "not sent" when there was no answer within 2 minutes) and how
    often it was opened (a hint only: mail scanners open links too).
-2. Bank transfer: through the gateway (Monnify), same link, same exact-amount
-   rule. A wrong or part payment is never PAID.
-3. Cash: the admin takes the cash and confirms once in the portal that it was
-   received. (NEW: changes the locked rule that only a PAYMENT_OPERATOR confirms
+2. Pay at the desk (PASS-2c): "Pay by card or bank transfer now" on the pass
+   page, for a holder standing at the desk, no email needed. It makes the
+   period's pay link (never emailed; it replaces a live emailed one) and its
+   checkout, and shows them at once: a QR of the pay link the holder scans
+   with their phone, and a button that opens the checkout on the desk's
+   device. The page checks by itself and shows PAID only when the gateway
+   confirms it. The QR exists once: after a reload the page says it cannot
+   be shown again; "Stop this checkout" (it asks first, and warns that money
+   arriving later is refunded in the gateway's dashboard), then Pay now
+   again. Not offered, with the reason, when the gateway has no keys or the
+   amount is under its minimum (Paystack ₦50).
+3. Bank transfer: through the gateway, the same link or desk checkout, the
+   same exact-amount rule. A wrong or part payment is never PAID.
+4. Cash: the admin takes the cash and confirms once in the portal that it was
+   received. Not while an online payment is in progress: stop it first. (NEW: changes the locked rule that only a PAYMENT_OPERATOR confirms
    cash. Audited; per-admin cash report.)
 
 The pass becomes ACTIVE only when payment is confirmed. The customer gets a
@@ -189,6 +202,11 @@ As built (PASS-3, 2026-12-09):
 - A visit never closed: an admin "close this visit" button with a logged
   reason (PASS-3).
 - Finance shows passes separately from tickets, with a combined total.
+- (2026-12-14, PASS-2c) Pass payments follow the server's gateway (Paystack
+  now), each payment checked only with its own; pay at the desk; stop a
+  checkout; the admin's test email; cancelled passes hidden from the list by
+  default (never deleted); the sticker shows "vehicle type · plate" on one
+  line.
 
 ## Still to be decided
 

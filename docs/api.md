@@ -103,6 +103,10 @@ is added without being listed there.
 | `POST /admin/passes/:id/periods/:periodId/link` | | yes | | | |
 | `POST /admin/passes/:id/periods/:periodId/link/revoke` | | yes | | | |
 | `POST /admin/passes/:id/periods/:periodId/receipt-email` | | yes | | | |
+| `POST /admin/passes/:id/periods/:periodId/pay-now` | | yes | | | |
+| `POST /admin/passes/:id/periods/:periodId/check-payment` | | yes | | | |
+| `POST /admin/passes/:id/periods/:periodId/checkout/stop` | | yes | | | |
+| `GET /admin/mail/test`, `POST /admin/mail/test` | | yes | | | |
 | `POST /sendgrid/events` | signed | | | | |
 | `GET /pay`, `GET /pay.js`, `GET /pay.css` | yes | | | | |
 | `POST /pass-pay/view` | yes | | | | |
@@ -667,6 +671,11 @@ PAY-2: a Paystack answer settles only a payment started with Paystack
 (`payment.provider = PAYSTACK`); for any other it is logged
 `WRONG_PROVIDER` and changes nothing.
 
+PASS-2c: for a PASS payment the webhook never settles or fails anything. A
+valid `charge.success` for one that is not yet paid only asks for a verify
+(at most one per reference in a short window); every other event for a pass
+payment changes nothing. Answer `{ "received": true }` either way.
+
 ---
 
 ## Payment provider (PAY-2)
@@ -866,9 +875,12 @@ A pass view (no token, no receipt bytes):
 - `cancelled`: `{ "at", "by", "reason" }`. `canCancel`: no paid period and
   no SUCCESS or PENDING payment.
 
-#### `GET /admin/passes?state=all|unpaid|link|sticker|active|expiring|expired|cancelled&q=...` → 200
+#### `GET /admin/passes?state=all|unpaid|link|sticker|active|expiring|expired|cancelled|everything&q=...` → 200
 
-Newest first, at most 1000; the views without `periods`. `link` (PASS-2):
+Newest first, at most 1000; the views without `periods`. PASS-2c: every
+state except `cancelled` and `everything` leaves cancelled passes out (`all`
+is "all not cancelled"); `cancelled` lists only them; `everything` lists
+both. A pass is never deleted. `link` (PASS-2):
 unpaid, with a payment link not revoked and not used. `sticker`: paid,
 sticker not printed yet. `expiring`: active, valid until within 7 days. `q`
 matches the plate typed any way ("abc-123" finds "ABC 123"), the name, or
@@ -887,8 +899,10 @@ The view. **404** for an unknown or malformed id. PASS-2: it also has
 ```
 
 `state`: `LIVE`, `EXPIRED` (not revoked: it still freezes the amount),
-`REVOKED` (`revokedReason` `ADMIN`, `REPLACED`, `EMAIL_FAILED` or
-`CANCELLED`), `USED` (the period was paid). `openCount` is a hint only: mail
+`REVOKED` (`revokedReason` `ADMIN`, `REPLACED`, `EMAIL_FAILED`,
+`CANCELLED`, or PASS-2c `CHECKOUT_STOPPED`), `USED` (the period was paid).
+PASS-2c: `via` is `EMAIL` (sent to the holder) or `DESK` (shown at the desk
+by Pay now, never emailed; its `email` is `null`). `openCount` is a hint only: mail
 scanners open links too. `email.status`: `SENDING`, `ACCEPTED`, `FAILED`,
 SendGrid's `DELIVERED`, `BOUNCED`, `DROPPED`, `DEFERRED` (PASS-2b), or
 `NO_ANSWER` (still SENDING 2 minutes after it was made, on the database
@@ -914,6 +928,16 @@ DROPPED, was NOT_SENT, or is NO_ANSWER. `error` is a short fixed category
 (`timeout`, `unreachable`, `refused-key`, `refused-request`, `too-large`,
 `rate-limited`, `sendgrid-error`, `refused`, `mail-off`, `replaced`), never
 SendGrid's own text.
+
+PASS-2c: `awaitingPayment.online` is the period's online payment in
+progress, or `null`: `{ "provider": "PAYSTACK", "startedAt", "via": "DESK",
+"checkoutExpired": false }` (`checkoutExpired`: 45 minutes have passed since
+it started, on the database clock). Never its token or reference. `deskPay`
+is `{ "available": true, "provider": "PAYSTACK", "reason": null }`, or
+`available: false` with the reason in plain words: the gateway's keys are
+missing, `PASS_PAY_URL` is not set, or the amount is under the gateway's
+minimum (Paystack ₦50, Monnify ₦20). `null` when the pass is cancelled or no
+period waits for payment.
 
 #### `POST /admin/passes` → 201
 
@@ -1036,9 +1060,63 @@ then queued. Returns the view. **409**: email off on this server, the pass has
 no email, the period was not paid online, or the receipt is sent or still
 being sent. **404**: unknown pass or period.
 
+#### `POST /admin/passes/:id/periods/:periodId/pay-now` → 201 (PASS-2c)
+
+`{ "idempotencyKey" }` (a UUID, one per drawing of the pass page). Pay at the
+desk: under the period's lock, ONE pay link marked `DESK` (never emailed; a
+live link of the period is revoked `REPLACED`), audited
+`PASS_DESK_PAY_OPENED` `{ plate, periodSeq, amountKobo, provider, expiresAt,
+replaced, device }`, then ONE checkout with the server's gateway exactly as
+the pay page's Pay button makes it (`POST /pass-pay/checkout`). Answer
+(`Cache-Control: no-store`):
+
+```json
+{ "state": "CHECKOUT", "token": "<43 characters>", "payUrl": "https://<API_HOST>/pay",
+  "checkoutUrl": "https://checkout.paystack.com/...", "provider": "PAYSTACK",
+  "amountKobo": 1500000, "expiresAt", "message", "pass": { ...the view } }
+```
+
+This answer is the ONLY place the token leaves the backend: the portal draws
+`payUrl#token` as a QR and forgets it. `state` `WAIT`: the gateway did not
+answer the start yet (it is checked). `UNAVAILABLE`: the gateway refused to
+start it: no token, the link is revoked `CHECKOUT_STOPPED` at once (audited
+`PASS_LINK_REVOKED` reason `CHECKOUT_NOT_STARTED`). **409**: not available
+here (the `deskPay` reason), the same key again ("the QR cannot be shown
+again"), a payment of the period is in progress, an earlier checkout ended
+less than 45 minutes after it started (with the time to try again), the
+period is paid, or the pass is cancelled. **503**: Redis is not available.
+
+#### `POST /admin/passes/:id/periods/:periodId/check-payment` → 200 (PASS-2c)
+
+"Check payment now": one verify of the period's PENDING payment with its own
+gateway, at most one per 10 seconds per payment (`{ "queued": false }` within
+them). Audited `PASS_PAYMENT_CHECK_ASKED` `{ plate, periodSeq, reference,
+device }`. It changes nothing itself: only the gateway's answer does.
+`{ "queued", "message", "pass" }`. **409**: no payment in progress.
+
+#### `POST /admin/passes/:id/periods/:periodId/checkout/stop` → 200 (PASS-2c)
+
+`{ "note"? }` (at most 200 characters). "Stop this checkout" (the portal asks
+for confirmation first). Under the period's lock the payment's own gateway is
+asked first (verify):
+
+- paid → settled as any verify: `{ "result": "PAID", "message", "pass" }`;
+- no answer (or the gateway's keys are missing) → **409**, nothing changes;
+- money that is not ours to accept → **409**, the payment is on the attention
+  list;
+- unpaid → the payment `ABANDONED`, the period's live link revoked
+  `CHECKOUT_STOPPED`, audited `PASS_DESK_PAY_STOPPED` `{ plate, periodSeq,
+  reference, provider, gatewayAnswer, device, note? }`:
+  `{ "result": "STOPPED", "message", "pass" }`. A new checkout or cash may
+  follow at once. Money that arrives later is `DUPLICATE` (if the period was
+  paid meanwhile) or `LATE_SUCCESS`, and is refunded in the gateway's
+  dashboard.
+
+**409** also when no payment is in progress.
+
 #### The receipt email (PASS-2b)
 
-When Monnify's verify answer makes a period PAID through its link, the SAME
+When the gateway's verify answer makes a period PAID through its link (PASS-2c: either gateway), the SAME
 transaction saves an email row `PASS_RECEIPT` for the payment: `SENDING`, or
 `NOT_SENT` when email is off (nothing is sent). After the commit one job goes
 to the BullMQ queue `mail`. The job holds only `{ paymentId }`; the message is
@@ -1051,6 +1129,45 @@ parking pass receipt — <market>", "Hello <first name>", "We have received
 your payment. Thank you.", the vehicle, the amount paid, card or bank transfer
 and the time (Lagos), our reference, the dates the pass is valid, and the
 market's name and contact line. Never the QR, a link or a token.
+
+## Test email (PASS-2c, ADMIN only)
+
+### `GET /admin/mail/test` → 200
+
+```json
+{ "mailDelivery": "sendgrid-sandbox", "domain": "gsds.com.ng", "allowedCount": 1,
+  "perAdminPerHour": 3, "perSitePerDay": 10,
+  "last": { "status": "ACCEPTED", "at", "error": null } }
+```
+
+`domain` is the sending domain (from `MAIL_FROM_ADDRESS`); `allowedCount`
+the number of addresses in `MAIL_TEST_ALLOW` (never the addresses). `last`:
+the latest test email's row (`NO_ANSWER` when still SENDING after 2
+minutes), or `null`.
+
+### `POST /admin/mail/test` → 200
+
+`{ "to" }`. ONE fixed message (subject "Test email from <market>", the
+market's name; no pass, link, token, plate or amount) to that one address,
+through the same transport as pass mail (click and open tracking off).
+In this order:
+
+1. not an address → **400**;
+2. email off (`MAIL_DELIVERY=off`) → `{ "result": "off", "message" }`,
+   nothing sent, audited without an address;
+3. the address is not on the sending domain and not in `MAIL_TEST_ALLOW` →
+   **400** "Test emails go only to addresses on our own sending domain…",
+   nothing sent; the address is never echoed, logged or kept (the audit row
+   has none);
+4. at most 3 an hour per admin and 10 a day per site (Redis; **429** over
+   them, **503** when Redis is down: nothing sent);
+5. an `email_message` row `MAIL_TEST` (no pass), the send, then
+   `{ "result": "sent" | "refused", "emailId", "message" }` (`sent`: the
+   mail service accepted it; delivery is SendGrid's next event; in sandbox
+   mode it is checked, not delivered). Audited `MAIL_TEST_SENT`
+   `{ to, result, device }`.
+
+No address, subject or body is ever written to a log.
 
 ## SendGrid events (PASS-2b, public, signed)
 
@@ -1111,36 +1228,51 @@ byte for byte). At most 20 calls a minute per address, then **429**.
 
 ### `POST /pass-pay/checkout` → 200
 
-`{ "token" }`: the Pay button, the only call that may open a Monnify
-checkout. Answers `{ "state": "CHECKOUT", "checkoutUrl" }`, `{ "state":
-"WAIT" }` (a checkout is being opened, or an earlier one may still be paid:
-try again in a few minutes), `{ "state": "UNAVAILABLE" }` (Monnify is not
-configured or refused), or the view's other states. Under a lock per period:
+`{ "token" }`: the Pay button, the only public call that may open a
+checkout (PASS-2c: with the server's gateway, `PAYMENT_PROVIDER`). Answers
+`{ "state": "CHECKOUT", "checkoutUrl" }`, `{ "state": "WAIT" }` (a checkout
+is being opened, or an earlier one may still be paid: try again in a few
+minutes), `{ "state": "UNAVAILABLE" }` (the gateway is not configured or
+refused, or the amount is under its minimum), or the view's other states.
+Under a lock per period:
 
 - a PENDING payment of the period younger than 40 minutes: the SAME
-  checkout, Monnify not asked again;
-- an older one: Monnify is asked (verify) first; it settles it or abandons
-  it after 45 minutes;
+  checkout, the gateway not asked again;
+- an older one: its own gateway is asked (verify) first; it settles it or
+  abandons it after 45 minutes;
 - a new checkout only when no payment of the period is PENDING and none
-  ended within 45 minutes of its creation (Monnify's late-check window);
-- the payment: `ONLINE`, `MONNIFY` (whatever `PAYMENT_PROVIDER` says), the
-  period's amount, the link's sender as its operator, `pass_pay_link_id`
-  set; Monnify gets the anonymous customer address and "Parking pass".
+  ended within 45 minutes of its creation, unless an admin stopped it (its
+  link revoked `CHECKOUT_STOPPED`);
+- the payment: `ONLINE`, the server's gateway (`PAYSTACK` or `MONNIFY`),
+  the period's amount, the link's sender as its operator, `pass_pay_link_id`
+  set; the gateway gets the anonymous customer address. Monnify: "Parking
+  pass", CARD and ACCOUNT_TRANSFER. Paystack: `channels`
+  `["card","bank_transfer"]`, the amount in kobo.
 
 At most 6 calls a minute per address, then **429**.
 
 ### Pass payments in the rest of the system (PASS-1)
 
-- Pass payments are Monnify (PASS-2) or an admin's cash, never the booth's.
-  PASS-2: Monnify's verify answer for a pass payment is judged by the same
-  check as a ticket's (PAID, our reference, exact amount, NGN, a method we
-  offered; never from a webhook body); the delayed checks, the late check and
-  the sweep cover pass payments too, always with Monnify. Paid: the period
+- Pass payments are online through the server's gateway (PASS-2; PASS-2c:
+  Paystack or Monnify, each payment checked only with its own) or an admin's
+  cash, never the booth's. Never from a webhook body: a signed webhook for a
+  pass payment (Paystack `charge.success`, or Monnify's) only asks for a
+  verify. Monnify's verify answer is judged by the ticket check (PAID, our
+  reference, exact amount, NGN, a method we offered). Paystack's (PASS-2c):
+  `status` `success`, our reference, `amount` exactly the period's kobo,
+  `currency` NGN, `requested_amount` equal when sent (a fee passed to the
+  customer is never PAID), and the method from `channel`: `card` → CARD,
+  `bank_transfer` → TRANSFER, any other → the attention list. Part, over,
+  wrong currency and reversed go to the attention list too. A pass payment is
+  never abandoned before 45 minutes. The delayed checks, the late check and
+  the sweep cover pass payments too, with the payment's own gateway; an ended
+  Paystack pass payment is re-checked for 8 hours, once in each 15 minutes
+  of its age. Paid: the period
   PAID (dates by the database, the QR on the first payment, the link used),
   audited `PASS_ONLINE_PAID`
   `{ plate, periodSeq, amountKobo, method, reference, startDate, endDate }`. For
   a period already paid (by cash meanwhile): `DUPLICATE`, an error log naming
-  the refund in the Monnify dashboard. For a cancelled pass: the attention
+  the refund in that gateway's dashboard. For a cancelled pass: the attention
   list (`PASS_CANCELLED`).
 - `GET /admin/payments/attention` lists pass payments too: `ticketNumber` and
   `booth` are `null`, and `pass` is `{ "id", "plate", "holderName", "periodSeq" }`

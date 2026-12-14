@@ -1,4 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { PaymentProvider } from '@prisma/client';
+import { MONNIFY_MIN_KOBO } from '../monnify/verdicts';
+import { PAYSTACK_MIN_KOBO } from '../paystack/pass-verdicts';
 
 /**
  * PASS-2: the pass payment link's pure rules. Written new.
@@ -53,3 +56,37 @@ export function nairaText(kobo: number): string {
   const rest = kobo % 100;
   return rest === 0 ? `₦${naira}` : `₦${naira}.${String(rest).padStart(2, '0')}`;
 }
+
+/**
+ * PASS-2c: the smallest amount the gateway takes: Monnify ₦20 (its own
+ * refusal, monnify.gateway.ts), Paystack ₦50 (its API reference, "Supported
+ * currency": NGN transaction minimum ₦ 50.00).
+ */
+export function gatewayMinKobo(provider: PaymentProvider): number {
+  return provider === 'MONNIFY' ? MONNIFY_MIN_KOBO : PAYSTACK_MIN_KOBO;
+}
+
+export const gatewayLabel = (provider: PaymentProvider | null) => (provider === 'MONNIFY' ? 'Monnify' : 'Paystack');
+
+/**
+ * PASS-2c: whether "Pay by card or bank transfer now" can be offered for an
+ * amount, and in plain words why not. Pure: the gateway and the pay page
+ * address are passed in.
+ */
+export function deskPayAvailability(
+  gateway: { provider: PaymentProvider; configured: boolean },
+  payUrl: string | null,
+  amountKobo: number,
+): { available: boolean; provider: PaymentProvider; reason: string | null } {
+  const label = gatewayLabel(gateway.provider);
+  const no = (reason: string) => ({ available: false, provider: gateway.provider, reason });
+  if (!gateway.configured) {
+    return no(`Card and bank transfer payment is not set up on this server (the ${label} keys are missing). Take cash, or ask the server administrator.`);
+  }
+  if (!payUrl) return no('The pay page address (PASS_PAY_URL) is not set on this server. Take cash, or ask the server administrator.');
+  if (amountKobo < gatewayMinKobo(gateway.provider)) {
+    return no(`${label} takes at least ${nairaText(gatewayMinKobo(gateway.provider))}: this amount cannot be paid online. Take cash.`);
+  }
+  return { available: true, provider: gateway.provider, reason: null };
+}
+

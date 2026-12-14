@@ -2,17 +2,17 @@ import { BadRequestException, ConflictException, Injectable, Logger, NotFoundExc
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { AuditService } from '../audit/audit.service';
-import { MONNIFY_MIN_KOBO } from '../monnify/verdicts';
+import { GatewayRegistry } from '../gateways/payment-gateway';
 import { MailService } from '../mail/mail.service';
 import { passLinkEmail } from '../mail/pass-link-email';
 import { PassesService } from './passes.service';
-import { linkTokenHash, nairaText, newLinkToken } from './pass-links';
+import { gatewayLabel, gatewayMinKobo, linkTokenHash, nairaText, newLinkToken } from './pass-links';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_REVOKE_NOTE = 200;
 
 /** What the admin is told about the email, in plain words. */
-const EMAIL_FAILED_TEXT: Record<string, string> = {
+export const EMAIL_FAILED_TEXT: Record<string, string> = {
   timeout: 'the mail service did not answer in time',
   'mail-off': 'email is turned off on this server',
   // PASS-2b: SendGrid's answers, in plain words (never SendGrid's own text).
@@ -56,6 +56,7 @@ export class PassLinksService {
     private readonly audit: AuditService,
     private readonly mail: MailService,
     private readonly passes: PassesService,
+    private readonly gateways: GatewayRegistry,
   ) {}
 
   async send(passId: string, periodId: string, actorId: string) {
@@ -76,8 +77,10 @@ export class PassLinksService {
         const period = await tx.passPeriod.findFirst({ where: { id: periodId, passId }, select: { seq: true, status: true, amountKobo: true, months: true } });
         if (!period) throw new NotFoundException('Unknown period');
         if (period.status !== 'UNPAID') throw new ConflictException('This period is already paid');
-        if (period.amountKobo < MONNIFY_MIN_KOBO) {
-          throw new ConflictException(`Monnify takes at least ${nairaText(MONNIFY_MIN_KOBO)}: this amount cannot be paid online`);
+        // PASS-2c: the minimum of the gateway the checkout will use (Monnify ₦20, Paystack ₦50).
+        const provider = this.gateways.current().provider;
+        if (period.amountKobo < gatewayMinKobo(provider)) {
+          throw new ConflictException(`${gatewayLabel(provider)} takes at least ${nairaText(gatewayMinKobo(provider))}: this amount cannot be paid online`);
         }
         const pending = await tx.payment.findFirst({ where: { passPeriodId: periodId, status: 'PENDING' }, select: { id: true } });
         if (pending) throw new ConflictException('An online payment for this period is in progress: wait until it ends');
