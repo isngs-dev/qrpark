@@ -441,7 +441,14 @@ then `up -d api`:
 ```bash
 grep -q '^MAIL_TEST_ALLOW=' .env || echo 'MAIL_TEST_ALLOW=' >> .env
 nano .env    # MAIL_TEST_ALLOW=owner@example.com   (addresses only; anything else stops the api)
+docker compose -f compose.prod.yml exec -T api printenv MAIL_TEST_ALLOW    # after up -d api: the same addresses
 ```
+
+`compose.prod.yml` passes `MAIL_TEST_ALLOW` to the api from DEPLOY-4 on
+(`${MAIL_TEST_ALLOW:-}`: unset or empty means the sending domain only). On
+eec437d and earlier it was not passed, so the line in `.env` did nothing.
+`backend/src/compose-env.test.ts` fails if a mail, pass-link or gateway name
+the backend reads is not passed to the api.
 
 At most 3 an hour per admin and 10 a day for the market; each one is in the
 audit log ("Test email"). The answer is said as it is: sent (SendGrid
@@ -516,7 +523,9 @@ one pass's receipt in the portal.
 ## 12. Updating and rolling back
 
 The order below is the one that worked on 2026-12-10 (DEPLOY-2: 8da2357 →
-cd2b41c; reviewed form and expected output in `.evidence/DEPLOY-2-plan.md`).
+cd2b41c; reviewed form and expected output in `.evidence/DEPLOY-2-plan.md`)
+and on 2026-12-12 (DEPLOY-3), with the backup moved before the stop
+(steps 5–6) after DEPLOY-3 found the receipts step fails on a stopped api.
 `<NEW>` is the reviewed commit, never a moving `origin/main`; `<OLD>` is the
 running one (`tail -1 ~/deployed-tags.log`). The `deploy` user has no usable
 sudo, so the backup runs the script directly (the same script the
@@ -541,21 +550,33 @@ sudo, so the backup runs the script directly (the same script the
    ```
    Stop if it fails: nothing live has changed.
 4. Add any new `.env` names the release needs (hidden prompt for secrets).
-5. **Downtime starts.** Stop the api and portal, and check no payment is
-   PENDING (else start them again and wait):
+5. At a quiet moment, still serving: check no payment is PENDING (else wait),
+   then back up **before** the checkout, with the **running release's**
+   script, run directly. The api must be **running**: `backup.sh` takes the
+   receipts archive with `docker exec qrpark-api-1 tar`, which fails on a
+   stopped container ("qrpark backup failed: receipts archive", exit 1; the
+   dump itself is kept, but it has no receipts archive, so `restore-check.sh`
+   then fails too). Found in DEPLOY-3 (2026-12-12), when this list said "stop,
+   then back up".
+   ```bash
+   docker compose -f compose.prod.yml exec -T postgres psql -U qrpark -d qrpark -Atc "SELECT count(*) FROM payment WHERE status = 'PENDING'"
+   /opt/qrpark/deploy/backup.sh && ls -t /var/backups/qrpark/qrpark-*.dump | head -1 | tee ~/predeploy-dump.txt
+   /opt/qrpark/deploy/restore-check.sh "$(cat ~/predeploy-dump.txt)"
+   ```
+   A `DIFFERENT` line here only means something was written after the dump:
+   back up again at a quieter moment. Copy the dump and its receipts archive
+   off the server (§11) before going on.
+6. **Downtime starts.** Stop the api and portal, then prove nothing was
+   written since the dump: the same restore check must now say every row
+   count matches, and no payment is PENDING. Otherwise start them again
+   (`up -d api portal`) and go back to step 5.
    ```bash
    docker compose -f compose.prod.yml stop api portal
+   /opt/qrpark/deploy/restore-check.sh "$(cat ~/predeploy-dump.txt)"
    docker compose -f compose.prod.yml exec -T postgres psql -U qrpark -d qrpark -Atc "SELECT count(*) FROM payment WHERE status = 'PENDING'"
    ```
-6. Back up **before** the checkout, with the **running release's** script,
-   run directly:
-   ```bash
-   /opt/qrpark/deploy/backup.sh && ls -lt /var/backups/qrpark | head -3
-   ls -t /var/backups/qrpark/qrpark-*.dump | head -1 | tee ~/predeploy-dump.txt
-   /opt/qrpark/deploy/restore-check.sh
-   ```
-   The restore check must say every row count matches (the api is stopped).
-   Copy the dump off the server (§11) before going on.
+   Not at 02:30 Lagos time: the `qrpark-backup` timer would run with the api
+   stopped and fail the same way.
 7. Check out and migrate:
    ```bash
    git checkout --detach <NEW> && git rev-parse --short HEAD
@@ -589,6 +610,8 @@ sudo, so the backup runs the script directly (the same script the
   docker compose -f compose.prod.yml up -d api portal
   echo "$(date -u +%FT%TZ) <OLD> (rollback)" >> ~/deployed-tags.log
   ```
+  Only `up -d api portal` here, never a bare `up -d`: that also runs the
+  `migrate` service of `<OLD>`, whose migration folder lacks the new ones.
 - **Full restore**, otherwise: put the old APKs back on the devices if the
   release changed them; stop the api and portal; keep the abandoned database
   (`pg_dump` to `failed-deploy-<NEW>-<stamp>.dump`); drop and recreate

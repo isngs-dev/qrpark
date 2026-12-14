@@ -29,7 +29,7 @@ is made is in `docs/07-deploy-digitalocean.md` step 6.
 | `SENDGRID_API_KEY` | yes | hidden prompt: a SendGrid **restricted** key, Mail Send only; needed when `MAIL_DELIVERY` is not `off` | api |
 | `MAIL_FROM_ADDRESS` | no | `passes@gsds.com.ng`; needed when not `off` | api |
 | `PASS_PAY_URL` | no | `https://<API_HOST>/pay` exactly (checked whenever it is set, PASS-2c); needed when not `off`, and for pay at the desk | api |
-| `MAIL_TEST_ALLOW` | no | PASS-2c: extra addresses the admin's test email may go to, comma-separated (addresses only; anything else stops the api). Addresses on the sending domain need no entry | api |
+| `MAIL_TEST_ALLOW` | no | PASS-2c: extra addresses the admin's test email may go to, comma-separated (addresses only; anything else stops the api). Addresses on the sending domain need no entry. Passed to the api by `compose.prod.yml` from DEPLOY-4 on (`${MAIL_TEST_ALLOW:-}`; not passed on eec437d and earlier) | api |
 | `SENDGRID_EVENT_PUBLIC_KEY` | no (a public key; still kept only in `.env`) | hidden prompt: the Signed Event Webhook's verification key; without it delivery and bounce events are refused | api |
 
 Outside `.env`, kept elsewhere:

@@ -98,6 +98,9 @@ services:
       MAIL_FROM_ADDRESS: ${MAIL_FROM_ADDRESS:-}
       SENDGRID_EVENT_PUBLIC_KEY: ${SENDGRID_EVENT_PUBLIC_KEY:-}
       PASS_PAY_URL: ${PASS_PAY_URL:-}
+      # PASS-2c: extra addresses Settings' test email may go to (addresses
+      # only; empty: only the sending domain's). Checked at start.
+      MAIL_TEST_ALLOW: ${MAIL_TEST_ALLOW:-}
       # Checked against PASS_PAY_URL at start (https on our own API host).
       API_HOST: ${API_HOST}
       # PASS-1: pass receipt images, on a private volume mounted only here;
