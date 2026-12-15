@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { dayRange, ledger, sizeError, undoReason, warnError, warning } from './tout-rules';
+import { dayRange, dayRows, ledger, sizeError, undoReason, warnError, warning } from './tout-rules';
 
 /** TOUT-1: the pure rules (no database). */
 
@@ -32,4 +32,20 @@ test('L3 the inputs: size 1-1000, warning 0-1000, whole numbers; an undo reason 
   assert.deepEqual(dayRange({}, '2026-12-15'), { from: '2026-11-15', to: '2026-12-15' });
   assert.deepEqual(dayRange({ from: '2026-01-01', to: '2026-04-02' }, '2026-12-15'), { from: '2026-01-01', to: '2026-04-02' });
   assert.ok('error' in dayRange({ from: '2026-01-01', to: '2026-04-03' }, '2026-12-15'));
+});
+
+test('L4 day-wise rows (TOUT-2): total = tickets + passes; the Tout fields null before the first batch\'s day, never 0', () => {
+  const z = { count: 0, kobo: 0 };
+  const rows = dayRows(
+    [
+      { date: '2026-12-10', tickets: { count: 2, kobo: 100000 }, passes: { count: 1, kobo: 1500000 } },
+      { date: '2026-12-11', tickets: z, passes: z },
+    ],
+    ledger([{ date: '2026-12-11', received: 50, used: 0, usedKobo: 0 }]),
+  );
+  for (const r of rows) console.log(`  ${JSON.stringify(r)}`);
+  assert.deepEqual(rows[0].total, { count: 3, kobo: 1600000 });
+  assert.deepEqual([rows[0].carriedIn, rows[0].received, rows[0].used, rows[0].usedKobo, rows[0].carriedOver], [null, null, null, null, null]);
+  assert.deepEqual([rows[1].carriedIn, rows[1].received, rows[1].used, rows[1].usedKobo, rows[1].carriedOver], [0, 50, 0, 0, 50]);
+  assert.deepEqual(rows[1].total, z);
 });

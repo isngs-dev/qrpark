@@ -86,6 +86,56 @@ export function ledger(days: DayTotals[]): DayRow[] {
   });
 }
 
+export interface Money {
+  count: number;
+  kobo: number;
+}
+
+/** TOUT-2: one Lagos day's cash, read from the cash payments themselves (no batch, no Tout table). */
+export interface DayCash {
+  date: string;
+  tickets: Money;
+  passes: Money;
+}
+
+/** A Tout field of a day row: null before the first batch's day (the page shows "—"). */
+type ToutField = number | null;
+
+export interface DayWiseRow {
+  date: string;
+  tickets: Money;
+  passes: Money;
+  total: Money;
+  carriedIn: ToutField;
+  received: ToutField;
+  used: ToutField;
+  usedKobo: ToutField;
+  carriedOver: ToutField;
+}
+
+/**
+ * TOUT-2: the day-wise rows. [cash] has every day of the range (zeros on a day without cash);
+ * [tout] is the ledger from the first batch's day (empty when there is no batch). A day with no
+ * ledger row, before the first batch's day, gets null in every Tout field: never 0.
+ */
+export function dayRows(cash: DayCash[], tout: DayRow[]): DayWiseRow[] {
+  const byDate = new Map(tout.map((d) => [d.date, d]));
+  return cash.map((c) => {
+    const t = byDate.get(c.date);
+    return {
+      date: c.date,
+      tickets: c.tickets,
+      passes: c.passes,
+      total: { count: c.tickets.count + c.passes.count, kobo: c.tickets.kobo + c.passes.kobo },
+      carriedIn: t ? t.carriedIn : null,
+      received: t ? t.received : null,
+      used: t ? t.used : null,
+      usedKobo: t ? t.usedKobo : null,
+      carriedOver: t ? t.carriedOver : null,
+    };
+  });
+}
+
 export type ToutWarning = { level: 'low' | 'used-up'; text: string } | null;
 
 /** The page's banner, from the running balance (slots left) and the warning level. Never blocks anything. */

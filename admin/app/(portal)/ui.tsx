@@ -87,22 +87,27 @@ export function Tiles({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** A titled section, with an optional count or note on the right. */
+/** A titled section, with an optional count or note on the right and an optional line under the title. */
 export function Block({
   title,
   aside,
+  description,
   children,
 }: {
   title?: string;
   aside?: React.ReactNode;
+  description?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
     <section className="mb-6">
       {title ? (
-        <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <h2 className="font-display text-[15px] font-bold text-ink">{title}</h2>
-          {aside ? <span className="text-xs text-ink-soft">{aside}</span> : null}
+        <div className="mb-2.5">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+            <h2 className="font-display text-[15px] font-bold text-ink">{title}</h2>
+            {aside ? <span className="text-xs text-ink-soft">{aside}</span> : null}
+          </div>
+          {description ? <p className="mt-0.5 text-xs text-ink-soft">{description}</p> : null}
         </div>
       ) : null}
       {children}

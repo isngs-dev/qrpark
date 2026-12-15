@@ -3,7 +3,7 @@ import { api } from '@/lib/api';
 import { dayLabel } from '@/lib/reports-types';
 import { lagosTime, naira } from '@/lib/config-types';
 import {
-  afterLine, balanceLine, handedOverLine, historyLine, monthLabel, usedLine,
+  afterLine, balanceLine, cashCell, handedOverLine, historyLine, monthLabel, toutCell, usedCell, usedLine,
   type ToutBatch, type ToutDay, type ToutMonth, type ToutOverview,
 } from '@/lib/tout-types';
 import { Refused } from '../report-frame';
@@ -48,7 +48,7 @@ export default async function ToutPage() {
       ) : null}
 
       <div className="mb-6 grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(300px,1fr))]">
-        <Card title="Current batch">
+        <Card title="Current batch" description="The batch Tout gave last, and how many of its slots are used.">
           {o.current && o.balance ? (
             <div className="mt-2 space-y-1.5 text-sm text-ink">
               <p className="font-display text-[22px] font-extrabold">Batch {o.current.seq}</p>
@@ -67,7 +67,65 @@ export default async function ToutPage() {
         </Card>
       </div>
 
-      <Block title="Batches" aside="Newest first">
+      <Block
+        title="Day-wise cash"
+        aside="Carried over = carried in + received − used"
+        description="All cash taken each day (Lagos dates, last 31 days, newest first). The Tout columns start on the day of the first batch."
+      >
+        {!days.ok ? (
+          <Refused message={days.message} />
+        ) : (
+          <TableWrap>
+            <thead>
+              <tr>
+                <Th>Day</Th><Th align="right">Ticket{' '}<br />cash</Th><Th align="right">Pass{' '}<br />cash</Th><Th align="right">Total{' '}<br />cash</Th>
+                <Th align="right">Carried{' '}<br />in</Th><Th align="right">Received{' '}<br />from Tout</Th><Th align="right">Used{' '}<br />(counted for Tout)</Th><Th align="right">Carried{' '}<br />over</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...days.data.days].reverse().map((d) => (
+                <Tr key={d.date}>
+                  <Td>{dayLabel(d.date)}</Td>
+                  <Td variant="amount">{cashCell(d.tickets)}</Td>
+                  <Td variant="amount">{cashCell(d.passes)}</Td>
+                  <Td variant="amount">{cashCell(d.total)}</Td>
+                  <Td variant="amount">{toutCell(d.carriedIn)}</Td>
+                  <Td variant="amount">{toutCell(d.received)}</Td>
+                  <Td variant="amount">{usedCell(d.used, d.usedKobo)}</Td>
+                  <Td variant="amount">{toutCell(d.carriedOver)}</Td>
+                </Tr>
+              ))}
+            </tbody>
+          </TableWrap>
+        )}
+      </Block>
+
+      <Block title="Monthly cash" aside={months.ok ? `${months.data.year}` : undefined} description="All cash taken each month this year, and how much of it was counted for Tout.">
+        {!months.ok ? (
+          <Refused message={months.message} />
+        ) : (
+          <TableWrap>
+            <thead>
+              <tr><Th>Month</Th><Th align="right">Ticket cash</Th><Th align="right">Pass cash</Th><Th align="right">Counted for Tout</Th></tr>
+            </thead>
+            <tbody>
+              {months.data.months.filter((m) => m.tickets.count + m.passes.count > 0).map((m) => (
+                <Tr key={m.month}>
+                  <Td>{monthLabel(m.month)}</Td>
+                  <Td variant="amount">{naira(m.tickets.kobo)} ({m.tickets.count})</Td>
+                  <Td variant="amount">{naira(m.passes.kobo)} ({m.passes.count})</Td>
+                  <Td variant="amount">{naira(m.tout.kobo)} ({m.tout.count})</Td>
+                </Tr>
+              ))}
+              {months.data.months.every((m) => m.tickets.count + m.passes.count === 0) ? (
+                <Tr><Td>No cash this year.</Td><Td /><Td /><Td /></Tr>
+              ) : null}
+            </tbody>
+          </TableWrap>
+        )}
+      </Block>
+
+      <Block title="Batches" description="Every batch Tout gave, newest first, and when its cash was handed over to Tout.">
         {!batches.ok ? (
           <Refused message={batches.message} />
         ) : batches.data.batches.length === 0 ? (
@@ -113,57 +171,6 @@ export default async function ToutPage() {
                   </Td>
                 </Tr>
               ))}
-            </tbody>
-          </TableWrap>
-        )}
-      </Block>
-
-      <Block title="Daily record" aside="Last 31 days, newest first · carried over = carried in + received − used">
-        {!days.ok ? (
-          <Refused message={days.message} />
-        ) : days.data.days.length === 0 ? (
-          <Empty>{days.data.message ?? 'No days yet'}.</Empty>
-        ) : (
-          <TableWrap>
-            <thead>
-              <tr><Th>Day</Th><Th align="right">Carried in</Th><Th align="right">Received from Tout</Th><Th align="right">Used</Th><Th align="right">Cash</Th><Th align="right">Carried over</Th></tr>
-            </thead>
-            <tbody>
-              {[...days.data.days].reverse().map((d) => (
-                <Tr key={d.date}>
-                  <Td>{dayLabel(d.date)}</Td>
-                  <Td variant="amount">{d.carriedIn}</Td>
-                  <Td variant="amount">{d.received}</Td>
-                  <Td variant="amount">{d.used}</Td>
-                  <Td variant="amount">{naira(d.usedKobo)}</Td>
-                  <Td variant="amount">{d.carriedOver}</Td>
-                </Tr>
-              ))}
-            </tbody>
-          </TableWrap>
-        )}
-      </Block>
-
-      <Block title="Monthly cash" aside={months.ok ? `${months.data.year}` : undefined}>
-        {!months.ok ? (
-          <Refused message={months.message} />
-        ) : (
-          <TableWrap>
-            <thead>
-              <tr><Th>Month</Th><Th align="right">Ticket cash</Th><Th align="right">Pass cash</Th><Th align="right">Counted for Tout</Th></tr>
-            </thead>
-            <tbody>
-              {months.data.months.filter((m) => m.tickets.count + m.passes.count > 0).map((m) => (
-                <Tr key={m.month}>
-                  <Td>{monthLabel(m.month)}</Td>
-                  <Td variant="amount">{naira(m.tickets.kobo)} ({m.tickets.count})</Td>
-                  <Td variant="amount">{naira(m.passes.kobo)} ({m.passes.count})</Td>
-                  <Td variant="amount">{naira(m.tout.kobo)} ({m.tout.count})</Td>
-                </Tr>
-              ))}
-              {months.data.months.every((m) => m.tickets.count + m.passes.count === 0) ? (
-                <Tr><Td>No cash this year.</Td><Td /><Td /><Td /></Tr>
-              ) : null}
             </tbody>
           </TableWrap>
         )}

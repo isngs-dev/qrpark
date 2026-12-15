@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { afterLine, balanceLine, handedOverLine, historyLine, monthLabel, reasonError, usedLine, wholeNumber } from '../lib/tout-types.ts';
+import { afterLine, balanceLine, cashCell, handedOverLine, historyLine, monthLabel, reasonError, toutCell, usedCell, usedLine, wholeNumber } from '../lib/tout-types.ts';
 import { AUDIT_ACTION_LABELS } from '../lib/reports-types.ts';
 
 /** TOUT-1: the "Cash (Tout)" page's words (the backend counts; these only say it) and source checks. */
@@ -76,4 +76,32 @@ test('U4 the audit view names the four Tout actions', () => {
   assert.equal(AUDIT_ACTION_LABELS.TOUT_BATCH_SIZE_CHANGED, 'Tout batch size corrected');
   assert.equal(AUDIT_ACTION_LABELS.TOUT_HANDED_OVER, 'Cash handed over to Tout (marked)');
   assert.equal(AUDIT_ACTION_LABELS.TOUT_HANDED_OVER_UNDONE, 'Cash handed over to Tout: mark undone');
+});
+
+// ------------------------------------------------------------------ TOUT-2: day-wise cash
+
+test('TP1 a Tout cell: the number, or "—" for null (before the first batch); never 0 for null', () => {
+  const cells = [toutCell(null), toutCell(undefined), toutCell(0), toutCell(49), toutCell(-3), usedCell(null, null), usedCell(12, 600_000), usedCell(1, 50_000), usedCell(0, 0)];
+  console.log(`  ${cells.join(' | ')}`);
+  assert.deepEqual(cells, ['—', '—', '0', '49', '-3', '—', '12 slots (₦6,000.00)', '1 slot (₦500.00)', '0 slots (₦0.00)']);
+});
+
+test('TP2 a cash cell as the monthly table: "₦15,500.00 (31)"; "—" when the backend sent none', () => {
+  const cells = [cashCell({ count: 31, kobo: 1_550_000 }), cashCell({ count: 0, kobo: 0 }), cashCell(undefined)];
+  console.log(`  ${cells.join(' | ')}`);
+  assert.deepEqual(cells, ['₦15,500.00 (31)', '₦0.00 (0)', '—']);
+});
+
+test('TP3 the page: sections in order (current batch, record, day-wise, monthly, batches, settings), each with a line under its title', () => {
+  const src = readFileSync(new URL('../app/(portal)/tout/page.tsx', import.meta.url), 'utf8');
+  const titles = ['title="Current batch"', 'title="Record a new batch"', 'title="Day-wise cash"', 'title="Monthly cash"', 'title="Batches"', 'title="Settings"'];
+  const at = titles.map((x) => src.indexOf(x));
+  console.log(`  ${titles.map((x, i) => `${x.slice(7, -1)}@${at[i]}`).join(', ')}`);
+  assert.ok(at.every((i) => i > 0), 'every section is there');
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'in this order');
+  for (let i = 0; i < titles.length; i++) {
+    const tag = src.slice(at[i], i + 1 < titles.length ? at[i + 1] : undefined);
+    assert.match(tag.slice(0, 400), /description=/, `${titles[i]} has a line under its title`);
+  }
+  assert.ok(!src.includes('Daily record'), 'the old title is gone');
 });

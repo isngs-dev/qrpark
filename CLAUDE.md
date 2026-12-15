@@ -353,7 +353,8 @@ PASS-2 (payment link), PASS-4.
   forward, over-use negative); carried over is computed. The cap and "include
   pass cash" (off by default) apply from the next batch. "Cash handed over to
   Tout" is a mark per batch with a snapshot (count and kobo at that moment);
-  an undo needs a reason. ADMIN only; every change audited.
+  an undo needs a reason. ADMIN only; every change audited. Day-wise cash
+  is always shown (TOUT-2); the Tout columns start at the first batch.
 - **Card:** the ticket becomes PAID only when the payment's own gateway
   confirms. A pass payment uses the server's gateway too (PASS-2c) and is
   settled only by that gateway's verify answer, never by a webhook body.

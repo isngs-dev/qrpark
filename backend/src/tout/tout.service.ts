@@ -4,7 +4,7 @@ import { AuditService, changes } from '../audit/audit.service';
 import { PrismaService } from '../prisma.service';
 import { personLabel } from '../reports/report-rules';
 import { SiteService } from '../site.service';
-import { dayRange, ledger, NO_BATCH, sizeError, undoReason, warnError, warning, type DayTotals } from './tout-rules';
+import { dayRange, dayRows, ledger, NO_BATCH, sizeError, undoReason, warnError, warning, type DayCash, type DayTotals } from './tout-rules';
 
 /**
  * TOUT-1: "Cash (Tout)" (docs/api.md, "Admin: cash (Tout)"). ADMIN only.
@@ -192,26 +192,51 @@ export class ToutService {
     });
   }
 
-  /** GET /admin/tout/days: the daily record (Lagos dates, database clock); carried over is computed. */
+  /**
+   * GET /admin/tout/days: day-wise cash (TOUT-2). Every Lagos day of the range, with or without a
+   * batch: ticket cash, pass cash and the total, read from the cash payments themselves (the same
+   * source and filters as the monthly cash). From the first batch's day on, the Tout columns too
+   * (carried over is computed); before it, they are null.
+   */
   async days(q: { from?: string; to?: string }) {
     return this.read(async (tx, siteId) => {
       const [{ today }] = await tx.$queryRawUnsafe<Array<{ today: string }>>(`SELECT lagos_today()::text AS today`);
       const range = dayRange(q, today);
       if ('error' in range) throw new BadRequestException(range.error);
+      // paid_at bounds (Lagos midnights), so the partial index payment_cash_paid_idx serves it.
+      const cash = await tx.$queryRawUnsafe<Array<{ date: string; t_n: bigint; t_k: bigint; p_n: bigint; p_k: bigint }>>(
+        `WITH days AS (SELECT gs::date AS d FROM generate_series($2::date, $3::date, interval '1 day') gs),
+           cash AS (SELECT lagos_date(p.paid_at) AS d, p.ticket_id IS NOT NULL AS is_ticket, p.amount_kobo
+                      FROM payment p
+                     WHERE p.site_id = $1::uuid AND p.method = 'CASH' AND p.status = 'SUCCESS'
+                       AND p.paid_at >= ($2::date::timestamp AT TIME ZONE 'Africa/Lagos')
+                       AND p.paid_at < (($3::date + 1)::timestamp AT TIME ZONE 'Africa/Lagos'))
+         SELECT days.d::text AS date,
+                (SELECT count(*) FROM cash WHERE cash.d = days.d AND is_ticket) AS t_n,
+                (SELECT coalesce(sum(amount_kobo), 0) FROM cash WHERE cash.d = days.d AND is_ticket) AS t_k,
+                (SELECT count(*) FROM cash WHERE cash.d = days.d AND NOT is_ticket) AS p_n,
+                (SELECT coalesce(sum(amount_kobo), 0) FROM cash WHERE cash.d = days.d AND NOT is_ticket) AS p_k
+           FROM days ORDER BY days.d`,
+        siteId,
+        range.from,
+        range.to,
+      );
+      const dayCash = cash.map<DayCash>((r) => ({ date: r.date, tickets: { count: n(r.t_n), kobo: n(r.t_k) }, passes: { count: n(r.p_n), kobo: n(r.p_k) } }));
       const raw = await tx.$queryRawUnsafe<Array<{ date: string; received: bigint; used: bigint; used_kobo: bigint }>>(
         `WITH ${BATCHES},
            first AS (SELECT lagos_date(min(started_at)) AS d FROM b),
-           days AS (SELECT gs::date AS d FROM first, generate_series(first.d, greatest(lagos_today(), first.d), interval '1 day') gs WHERE first.d IS NOT NULL)
+           days AS (SELECT gs::date AS d FROM first, generate_series(first.d, greatest(lagos_today(), $2::date, first.d), interval '1 day') gs WHERE first.d IS NOT NULL)
          SELECT days.d::text AS date,
                 (SELECT coalesce(sum(b.size), 0) FROM b WHERE lagos_date(b.started_at) = days.d) AS received,
                 (SELECT count(*) FROM c WHERE lagos_date(c.paid_at) = days.d) AS used,
                 (SELECT coalesce(sum(c.amount_kobo), 0) FROM c WHERE lagos_date(c.paid_at) = days.d) AS used_kobo
            FROM days ORDER BY days.d`,
         siteId,
+        range.to,
       );
-      if (raw.length === 0) return { message: NO_BATCH, from: range.from, to: range.to, days: [] };
-      const all = ledger(raw.map<DayTotals>((r) => ({ date: r.date, received: n(r.received), used: n(r.used), usedKobo: n(r.used_kobo) })));
-      return { message: null, from: range.from, to: range.to, days: all.filter((d) => d.date >= range.from && d.date <= range.to) };
+      // No batch: the cash rows only, every Tout field null.
+      const tout = ledger(raw.map<DayTotals>((r) => ({ date: r.date, received: n(r.received), used: n(r.used), usedKobo: n(r.used_kobo) })));
+      return { message: raw.length === 0 ? NO_BATCH : null, from: range.from, to: range.to, days: dayRows(dayCash, tout) };
     });
   }
 

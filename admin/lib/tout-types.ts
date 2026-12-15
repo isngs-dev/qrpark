@@ -46,13 +46,25 @@ export interface ToutOverview {
   warning: { level: 'low' | 'used-up'; text: string } | null;
 }
 
+export interface Money {
+  count: number;
+  kobo: number;
+}
+
+/**
+ * TOUT-2: one row of "Day-wise cash". The cash is every cash payment of that Lagos day; the five
+ * Tout fields are null before the first batch's day (shown "—").
+ */
 export interface ToutDay {
   date: string;
-  carriedIn: number;
-  received: number;
-  used: number;
-  usedKobo: number;
-  carriedOver: number;
+  tickets: Money;
+  passes: Money;
+  total: Money;
+  carriedIn: number | null;
+  received: number | null;
+  used: number | null;
+  usedKobo: number | null;
+  carriedOver: number | null;
 }
 
 export interface ToutMonth {
@@ -116,4 +128,23 @@ export function historyLine(h: NonNullable<ToutBatch['history']>[number]): strin
   if (h.action === 'UNDONE') return `undone: "${h.reason ?? ''}"`;
   if (h.count === null || h.kobo === null) return 'marked';
   return `marked (${plural(h.count, 'slot', 'slots')}, ${naira(h.kobo)})`;
+}
+
+/** TOUT-2: the dash shown for a Tout field before the first batch's day. */
+export const DASH = '—';
+
+/** A Tout number of the day-wise table: the number, or "—" when the backend sends null. Never 0 for null. */
+export function toutCell(v: number | null | undefined): string {
+  return v === null || v === undefined ? DASH : String(v);
+}
+
+/** The Used cell: "12 slots (₦6,000.00)"; "—" before the first batch's day. */
+export function usedCell(used: number | null | undefined, usedKobo: number | null | undefined): string {
+  if (used === null || used === undefined || usedKobo === null || usedKobo === undefined) return DASH;
+  return `${plural(used, 'slot', 'slots')} (${naira(usedKobo)})`;
+}
+
+/** A cash cell: "₦15,500.00 (31)", as the monthly table; "—" if the backend did not send it. */
+export function cashCell(m: Money | null | undefined): string {
+  return m ? `${naira(m.kobo)} (${m.count})` : DASH;
 }

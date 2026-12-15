@@ -69,6 +69,10 @@ test('T14 (C) before the first batch: the page and every GET answer cleanly, "No
   assert.deepEqual(o.body.settings, { batchSize: 50, warnLeft: 10, includePassCash: false });
   assert.equal(o.body.current, null);
   assert.equal(o.body.warning, null);
+  // TOUT-2: the day-wise cash is shown before the first batch: 31 days, every Tout field null.
+  const d = await admin('GET', '/admin/tout/days');
+  assert.equal(d.body.days.length, 31);
+  assert.ok(d.body.days.every((x: Record<string, unknown>) => ['carriedIn', 'received', 'used', 'usedKobo', 'carriedOver'].every((k) => x[k] === null)));
   // Cash taken before the first batch is not counted: counting starts at the first batch.
   const tk = await makeTicket(t);
   assert.equal((await cash(t.users.booth, tk.id)).status, 201);

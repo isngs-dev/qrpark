@@ -1570,19 +1570,37 @@ above, plus `history`: every mark and undo, oldest first,
 
 ### `GET /admin/tout/days?from=YYYY-MM-DD&to=YYYY-MM-DD` → 200
 
-The daily record. Defaults: `to` = today (Lagos), `from` = 30 days before it;
-at most 92 days (400 otherwise; 400 for a date that is not a real
-`YYYY-MM-DD`, or `from` after `to`). Days before the first batch are not listed.
+Day-wise cash (TOUT-2). Defaults: `to` = today (Lagos), `from` = 30 days
+before it; at most 92 days (400 otherwise; 400 for a date that is not a real
+`YYYY-MM-DD`, or `from` after `to`). **Every Lagos day of the range is listed**,
+oldest first, with or without a batch; a day without cash has zeros.
 
 ```json
 { "message": null, "from": "2026-11-15", "to": "2026-12-15",
-  "days": [ { "date": "2026-12-15", "carriedIn": 12, "received": 50, "used": 53, "usedKobo": 2650000, "carriedOver": 9 } ] }
+  "days": [
+    { "date": "2026-12-10",
+      "tickets": { "count": 31, "kobo": 1550000 }, "passes": { "count": 1, "kobo": 1500000 }, "total": { "count": 32, "kobo": 3050000 },
+      "carriedIn": null, "received": null, "used": null, "usedKobo": null, "carriedOver": null },
+    { "date": "2026-12-15",
+      "tickets": { "count": 53, "kobo": 2650000 }, "passes": { "count": 0, "kobo": 0 }, "total": { "count": 53, "kobo": 2650000 },
+      "carriedIn": 12, "received": 50, "used": 53, "usedKobo": 2650000, "carriedOver": 9 } ] }
 ```
 
-`received`: the sizes of the batches started that day. `used`: cash payments
-that day, each under its own batch's rule. **`carriedOver = carriedIn +
+`tickets`, `passes`, `total`: all cash taken that Lagos day (method CASH, status
+SUCCESS, `lagos_date(paid_at)`): the same cash payments and filters as the
+monthly cash, whatever the batches; `total` = tickets + passes.
+
+The Tout fields are **null on every day before the first batch's Lagos day**
+(and on every day while there is no batch): the page shows "—". From that day
+on: `received`: the sizes of the batches started that day. `used` and
+`usedKobo`: cash payments counted for Tout that day, each under its own
+batch's rule (cash before the first batch, and pass cash in a batch that does
+not include it, are in `total` but not in `used`). **`carriedOver = carriedIn +
 received − used`**, and `carriedIn` is the day before's `carriedOver` (0 on the
 first batch's day): computed, never typed or stored.
+
+`message`: "No batch recorded yet" while there is no batch (the days are listed
+all the same), otherwise null.
 
 ### `GET /admin/tout/months?year=YYYY` → 200
 
