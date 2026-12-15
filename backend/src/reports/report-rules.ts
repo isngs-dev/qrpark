@@ -234,7 +234,7 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   CATEGORY_CREATED: ['code', 'name', 'priceKobo'],
   CATEGORY_UPDATED: ['code', 'name', 'isActive'],
   CATEGORY_PRICE_CHANGED: ['code', 'priceKobo'],
-  SETTINGS_CHANGED: ['displayName', 'paymentWindowMinutes', 'transferWindowMinutes', 'receiptOrgName', 'receiptContactLine', 'passMinAmountKobo'],
+  SETTINGS_CHANGED: ['displayName', 'paymentWindowMinutes', 'transferWindowMinutes', 'receiptOrgName', 'receiptContactLine', 'passMinAmountKobo', 'toutBatchSize', 'toutWarnLeft', 'toutIncludePassCash'],
   GATE_CREATED: ['code', 'name', 'direction'],
   GATE_UPDATED: ['code', 'name', 'isActive'],
   USER_CREATED: ['username', 'role', 'gateCode'],
@@ -272,6 +272,11 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   PASS_PAYMENT_CHECK_ASKED: ['plate', 'periodSeq', 'reference', 'device'],
   // The test email's address (our own domain, or one the server administrator allowed): admins only.
   MAIL_TEST_SENT: ['to', 'result', 'device'],
+  // TOUT-1: a batch by its number (never an id); the snapshot is a count and kobo.
+  TOUT_BATCH_STARTED: ['seq', 'size', 'includePassCash'],
+  TOUT_BATCH_SIZE_CHANGED: ['seq', 'size'],
+  TOUT_HANDED_OVER: ['seq', 'count', 'kobo'],
+  TOUT_HANDED_OVER_UNDONE: ['seq', 'reason', 'count', 'kobo'],
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_FIELDS);

@@ -304,4 +304,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   PASS_DESK_PAY_STOPPED: 'Pass checkout stopped by an admin',
   PASS_PAYMENT_CHECK_ASKED: 'Pass payment checked with the gateway',
   MAIL_TEST_SENT: 'Test email',
+  // TOUT-1: Tout's batches of cash slots (named by number).
+  TOUT_BATCH_STARTED: 'Tout batch recorded',
+  TOUT_BATCH_SIZE_CHANGED: 'Tout batch size corrected',
+  TOUT_HANDED_OVER: 'Cash handed over to Tout (marked)',
+  TOUT_HANDED_OVER_UNDONE: 'Cash handed over to Tout: mark undone',
 };

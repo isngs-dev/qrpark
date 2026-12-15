@@ -85,6 +85,16 @@ const ROUTES: Record<string, Access> = {
   // PASS-3: pass visits, and the gates for the PASS-3 app.
   'GET /admin/pass-visits': ADMIN,
   'POST /admin/pass-visits/:id/close': ADMIN,
+  // TOUT-1: Cash (Tout), ADMIN only.
+  'GET /admin/tout': ADMIN,
+  'GET /admin/tout/batches': ADMIN,
+  'GET /admin/tout/days': ADMIN,
+  'GET /admin/tout/months': ADMIN,
+  'PATCH /admin/tout/settings': ADMIN,
+  'POST /admin/tout/batches': ADMIN,
+  'PATCH /admin/tout/batches/:seq': ADMIN,
+  'POST /admin/tout/batches/:seq/handed-over': ADMIN,
+  'POST /admin/tout/batches/:seq/handed-over/undo': ADMIN,
   'POST /admin/passes/:id/sticker': ADMIN,
 
   'GET /categories': ENTRY,

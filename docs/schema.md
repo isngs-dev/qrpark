@@ -44,7 +44,7 @@ cash or card, exit requires PAID.
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
 | `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation; a pass leaving), `ENTRY` (0010, PASS-3: a pass scanned in) |
 | `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND`; 0010 (PASS-3): `PASS_IN`, `PASS_INSIDE`, `PASS_CANCELLED`, `NOT_A_PASS` (ENTRY), `PASS_OUT`, `PASS_OUT_FLAGGED` (EXIT), `PASS_OK` (CHECK), `PASS_EXPIRED` (ENTRY, CHECK), `PASS_NEEDS_NEW_APP` (EXIT, CHECK: an old app's endpoint was sent a pass) |
-| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED`; 0011 (PASS-2): `PASS_LINK_SENT`, `PASS_LINK_REVOKED`, `PASS_ONLINE_PAID`; 0012 (PASS-2b): `PASS_RECEIPT_EMAIL_RESENT` |
+| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED`; 0011 (PASS-2): `PASS_LINK_SENT`, `PASS_LINK_REVOKED`, `PASS_ONLINE_PAID`; 0012 (PASS-2b): `PASS_RECEIPT_EMAIL_RESENT`; 0013 (PASS-2c): `PASS_DESK_PAY_OPENED`, `PASS_DESK_PAY_STOPPED`, `PASS_PAYMENT_CHECK_ASKED`, `MAIL_TEST_SENT`; 0015 (TOUT-1): `TOUT_BATCH_STARTED`, `TOUT_BATCH_SIZE_CHANGED`, `TOUT_HANDED_OVER`, `TOUT_HANDED_OVER_UNDONE` |
 | `pass_period_status` | `UNPAID`, `PAID`, `IMPORTED` (0009, PASS-1; IMPORTED is PASS-IMPORT's). A pass's state is derived: CANCELLED; UNPAID (no paid or imported period); ACTIVE (one covers today's Lagos date); else EXPIRED |
 | `pass_token_reason` | `FIRST_PAYMENT`, `IMPORT`, `REPLACED` (0009; REPLACED is refused by the database) |
 | `stored_file_kind` | `PASS_RECEIPT` (0009) |
@@ -88,6 +88,9 @@ One row per site. Edited in the Admin Portal; every change audited
 | receipt_org_name | text | yes | The ticket's brand line. `site_setting_receipt_org_name_check`: 1–120 characters when set (else the display name is printed) |
 | receipt_contact_line | text | yes | The line beneath it. `site_setting_receipt_contact_line_check`: 1–120 characters when set |
 | pass_min_amount_kobo | integer | yes | 0009, PASS-1. The lowest amount an admin may type for a pass period; NULL = off (the default). `site_setting_pass_min_amount_kobo_check`: > 0 when set |
+| tout_batch_size | integer | no | 0015, TOUT-1. default 50. `site_setting_tout_batch_size_check`: 1–1000. The cap offered for Tout's NEXT batch (each batch keeps its own size) |
+| tout_warn_left | integer | no | 0015. default 10. `site_setting_tout_warn_left_check`: 0–1000. The Tout page warns when the running balance is this many slots or fewer. A banner on the admin page only: it never stops a payment |
+| tout_include_pass_cash | boolean | no | 0015. default false. Whether the NEXT Tout batch counts pass cash (confirmed by an admin in the portal) as well as booth cash. Copied onto the batch; changes no pass, period or payment |
 | updated_at | timestamptz | no | |
 
 There is no validity setting: a ticket is valid on its day of issue
@@ -284,7 +287,7 @@ Rules:
   per operator and per ticket, and one SUCCESS per ticket, hold across Paystack
   and Monnify payments together.
 
-Indexes: `(id, ticket_id)` UNIQUE (target of the ticket's key), `(id, pass_period_id)` UNIQUE (0009, target of the period's paid key), `(pass_period_id)`, `(ticket_id)`,
+Indexes: `payment_cash_paid_idx` `(site_id, paid_at) WHERE method = 'CASH' AND status = 'SUCCESS'` (0015, TOUT-1: the Tout page counts cash payments by `paid_at`). Indexes: `(id, ticket_id)` UNIQUE (target of the ticket's key), `(id, pass_period_id)` UNIQUE (0009, target of the period's paid key), `(pass_period_id)`, `(ticket_id)`,
 `(site_id, status)`, `payment_attention_idx` `(site_id, attention_at) WHERE attention_reason IS NOT NULL` (0008).
 
 ## scan_event
@@ -551,6 +554,40 @@ Rules:
 - Indexes: `(site_id, entered_at)`, `(site_id, exited_at)`,
   `(pass_id, exited_at)`, and `pass_visit_flagged_idx` (expired or unmatched).
 
+## tout_batch (TOUT-1, 0015)
+
+One row per batch of cash "slots" Tout gives the market; one booth cash payment
+uses one slot. **The count is never stored**: a batch's used slots are read from
+the cash payments themselves (`method = 'CASH'`, `status = 'SUCCESS'`, `paid_at`
+in `[started_at, the next batch's started_at)`; a ticket's, or a pass period's
+when `include_pass_cash`). The half-open intervals follow each other, so every
+cash payment falls in exactly one batch, once. Nothing on the cash payment path
+reads or writes this table: a cap, a warning or a lock here never stops, delays
+or refuses a payment (tested). Counting starts at the first batch. The running
+balance (unused slots carry forward, over-use is negative) and the daily
+"carried over" are computed, never stored.
+
+| Column | Type | Null | Constraint / note |
+|---|---|---|---|
+| id | uuid | no | PK. Never shown or logged: the portal and the audit name a batch by `seq` |
+| site_id | uuid | no | FK → site |
+| seq | integer | no | 1, 2, 3 … per site: UNIQUE `tout_batch_site_id_seq_key` `(site_id, seq)`; `tout_batch_seq_check` ≥ 1 |
+| size | integer | no | `tout_batch_size_check`: 1–1000. From the setting when recorded; only the latest batch's can be corrected (audited) |
+| include_pass_cash | boolean | no | Copied from the setting when recorded; never changes (settings apply from the next batch, so past days never change) |
+| started_at | timestamptz | no | The database clock (`clock_timestamp()` after the per-site lock); after the site's latest batch |
+| started_by | uuid | no | FK → app_user, an ADMIN of the site |
+| idempotency_key | text | no | UNIQUE (`tout_batch_idempotency_key_key`); `tout_batch_idempotency_key_check` 1–100 characters. A double click records one batch |
+| handed_over_at, handed_over_by | timestamptz, uuid | yes | "Cash handed over to Tout": when (database clock) and who (FK → app_user, an ADMIN) |
+| handed_over_count, handed_over_kobo | integer | yes | The snapshot taken in the same statement as the mark: the batch's count and cash (kobo) at that moment, under its own pass-cash rule. "Taken after the mark" is the batch's count and cash now minus the snapshot |
+| created_at, updated_at | timestamptz | no | |
+
+Rules:
+- `tout_batch_mark_check`: the mark is whole or absent: `handed_over_at`, `handed_over_by`, `handed_over_count` (≥ 0) and `handed_over_kobo` (≥ 0) together, and not before `started_at`.
+- `tout_batch_guard` (BEFORE INSERT, UPDATE, DELETE):
+  - INSERT: by an ADMIN of the site; the next `seq`; `started_at` after the site's latest batch; no mark.
+  - UPDATE: `id`, `site_id`, `seq`, `started_at`, `started_by`, `include_pass_cash`, `idempotency_key` and `created_at` never change; `size` changes only on the site's latest batch; while a mark stands, its who, when and snapshot never change; a mark is set by an ADMIN of the site. An undo removes the whole mark (audited `TOUT_HANDED_OVER_UNDONE` with the reason and the undone snapshot); a new mark is a new snapshot.
+  - DELETE: refused.
+
 ## audit_log
 
 Who did what, when, to which record. **Append-only:** the trigger
@@ -564,7 +601,7 @@ the table by CASCADE (all tested; known issue L2 closed).
 | site_id | uuid | no | FK → site |
 | actor_id | uuid | yes | FK → app_user. Null **only** for `LOGIN_THROTTLED` (nobody is signed in when a sign-in block starts): CHECK `audit_log_actor_required_check` (`actor_id IS NOT NULL OR action::text = 'LOGIN_THROTTLED'`), 0005 |
 | action | audit_action | no | |
-| target_type | text | no | `site_setting`, `vehicle_category`, `gate`, `app_user`, `ticket`, `payment`; PASS-1: `customer_category`, `stored_file`, `pass`, `pass_period`; PASS-2: `pass_pay_link` (sent, revoked), `payment` (paid online); for `LOGIN_THROTTLED`: `user` (the account, when the username is one) or `login` (target_id `-`) |
+| target_type | text | no | `site_setting`, `vehicle_category`, `gate`, `app_user`, `ticket`, `payment`; PASS-1: `customer_category`, `stored_file`, `pass`, `pass_period`; PASS-2: `pass_pay_link` (sent, revoked), `payment` (paid online); TOUT-1: `tout_batch` (target_id = the batch number, never its id); for `LOGIN_THROTTLED`: `user` (the account, when the username is one) or `login` (target_id `-`) |
 | target_id | text | no | |
 | detail | jsonb | yes | Before and after values. Never a password, a hash or a token |
 | occurred_at | timestamptz | no | default `now()` |
@@ -595,3 +632,5 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0011_pass_pay_link` | PASS-2a | Pass payment link. Table `pass_pay_link` (one live link per period, its guard; the 24-hour expiry set by the database); table `email_message`; `payment.pass_pay_link_id` with `payment_pass_link_check` and `payment_pass_online_guard`; `pass_period_guard` also freezes the amount while a link is live; enums `pass_pay_link_revoke_reason`, `email_kind`, `email_status`; `audit_action` PASS_LINK_SENT, PASS_LINK_REVOKED, PASS_ONLINE_PAID; `gate (id, site_id)` unique and the pass-visit gate keys with the site (a one-time check stops the migration if a visit's gate is of another site). Adds only |
 | `0012_pass_mail` | PASS-2b | Real mail. `email_kind` PASS_RECEIPT; `email_status` DELIVERED, BOUNCED, DROPPED, DEFERRED, NOT_SENT; `audit_action` PASS_RECEIPT_EMAIL_RESENT; `email_message.last_event_at`; `email_message.payment_id` with its key, index and `email_message_receipt_kind_check`; trigger `email_message_guard`. New values are compared as text inside the migration (a value added in a transaction cannot be used before it commits). Adds only: existing email rows meet the new rules unchanged |
 | `0013_pass_desk_pay` | PASS-2c | Pay at the desk, Paystack pass payments, the test email. `pass_pay_link_revoke_reason` gains CHECKOUT_STOPPED (`pass_pay_link_revoked_check` re-added: it needs `revoked_by`); new enum `pass_pay_link_via` (EMAIL, DESK) and `pass_pay_link.via` (default EMAIL; `pass_pay_link_guard` replaced so it never changes); `email_kind` MAIL_TEST, `email_message.pass_id` nullable with `email_message_test_kind_check` (no pass exactly for MAIL_TEST) and `email_message_test_bare_check` (a test email has no link or payment); `audit_action` PASS_DESK_PAY_OPENED, PASS_DESK_PAY_STOPPED, PASS_PAYMENT_CHECK_ASKED, MAIL_TEST_SENT. For PAYSTACK **pass** payments only: `payment_method_provider_check` allows ONLINE and TRANSFER (a Paystack ticket payment stays CARD), `payment_attention_check` allows the attention list, `payment_guard` lets the method change once when its gateway confirms it, and `payment_pass_online_guard` needs the payment's own gateway's stored answer (`gateway_event` for Monnify, `paystack_event` with the settlement's `qrpark_confirmed_by = verify` mark for Paystack). New values are compared as text. Adds only: existing rows meet every new rule unchanged |
+| `0014_pass_reminder` | PASS-4 | The renewal reminder. `email_kind` PASS_REMINDER; `email_message.pass_period_id` with `email_message_pass_period_id_key` (one reminder per period), `pass_period_id_pass_id_key` and the key `email_message_pass_period_id_pass_id_fkey` (a period of the same pass); `email_message_reminder_kind_check`; `pass_reminder_due(end_date, at)`; `email_message_guard` widened (a reminder only for a PAID or IMPORTED period of a pass not cancelled; the period never changes; a reminder never returns to SENDING). Adds only |
+| `0015_tout_batches` | TOUT-1 | Tout's batches of cash slots. `site_setting.tout_batch_size` (default 50), `tout_warn_left` (default 10), `tout_include_pass_cash` (default false) with their checks; table `tout_batch` with `tout_batch_site_id_seq_key`, the key, `tout_batch_seq_check`, `tout_batch_size_check`, `tout_batch_idempotency_key_check`, `tout_batch_mark_check` and `tout_batch_guard`; `audit_action` TOUT_BATCH_STARTED, TOUT_BATCH_SIZE_CHANGED, TOUT_HANDED_OVER, TOUT_HANDED_OVER_UNDONE; `payment_cash_paid_idx`. Touches no payment, ticket or pass rule. Adds only: existing rows unchanged (the site_setting row takes the defaults) |

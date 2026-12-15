@@ -113,6 +113,15 @@ is added without being listed there.
 | `POST /pass-pay/checkout` | yes | | | | |
 | `GET /admin/pass-visits` | | yes | | | |
 | `POST /admin/pass-visits/:id/close` | | yes | | | |
+| `GET /admin/tout` | | yes | | | |
+| `GET /admin/tout/batches` | | yes | | | |
+| `GET /admin/tout/days` | | yes | | | |
+| `GET /admin/tout/months` | | yes | | | |
+| `PATCH /admin/tout/settings` | | yes | | | |
+| `POST /admin/tout/batches` | | yes | | | |
+| `PATCH /admin/tout/batches/:seq` | | yes | | | |
+| `POST /admin/tout/batches/:seq/handed-over` | | yes | | | |
+| `POST /admin/tout/batches/:seq/handed-over/undo` | | yes | | | |
 
 The old `POST /payments` (a payment that created the ticket) is gone since
 Sprint R.
@@ -1501,6 +1510,131 @@ then says "do not let in on this screen", the exit screen "do not let out".
 
 ---
 
+## Admin: cash (Tout) (TOUT-1, ADMIN only)
+
+Tout gives the market batches of cash "slots"; one booth cash payment uses one
+slot. These routes only **count**: the backend reads the cash payments
+themselves (`method` CASH, `status` SUCCESS, by `paid_at` on the database
+clock, each in exactly one batch). Nothing on the booth, entry, exit, ticket,
+payment or scan routes changed, and none of them reads a Tout table: a full
+batch, the warning or a lock on the Tout table never stops, delays or refuses a
+cash payment. Every route is ADMIN only (an operator gets 403). Answers name a
+batch by its number (`seq`) and carry no id, token or payment reference.
+Amounts are integer kobo. Dates are Lagos dates (`lagos_date`, database clock).
+
+Counting starts at the first batch recorded; cash taken before it is not
+counted. The **running balance** = slots received − slots used since the first
+batch: unused slots carry forward, and over-use shows as a negative balance.
+The cap and "include pass cash" are copied onto each batch when it is recorded,
+so a change applies from the next batch and past days never change.
+
+The reads run with a 2-second lock timeout. If the Tout table is locked or
+cannot be read, a read answers **503** "The Tout count is unavailable right now.
+Cash payments are not affected; try again in a moment." Before the first batch,
+every read answers 200 with `"message": "No batch recorded yet"`.
+
+### `GET /admin/tout` → 200
+
+```json
+{
+  "settings": { "batchSize": 50, "warnLeft": 10, "includePassCash": false },
+  "message": null,
+  "current": {
+    "seq": 3, "size": 50, "includePassCash": false,
+    "startedAt": "2026-12-15T09:12:03.000Z", "startedBy": "Ada Admin",
+    "used": 41, "kobo": 2050000, "left": 9,
+    "handedOver": null
+  },
+  "balance": { "received": 150, "used": 141, "left": 9 },
+  "warning": { "level": "low", "text": "Ask Tout for a new batch: 9 left." }
+}
+```
+
+- `current`: the latest batch; `left` = `size − used` (negative: over).
+- `warning`: from the running balance: `low` when `balance.left ≤ warnLeft`;
+  `used-up` at 0 or below ("Slots used up: N over. Ask Tout for a new batch.
+  Cash is still taken."); otherwise null. A banner on this page only.
+- Before the first batch: `current`, `balance` and `warning` are null and
+  `message` is "No batch recorded yet".
+- `handedOver` (also in the batches list): null, or
+  `{ "at", "by", "count", "kobo", "after": { "count", "kobo" } }`: the snapshot
+  stored when the mark was set, and what the batch took after it
+  (its count and cash now minus the snapshot).
+
+### `GET /admin/tout/batches` → 200
+
+`{ "message": null, "batches": [ … ] }`, newest first. Each batch as `current`
+above, plus `history`: every mark and undo, oldest first,
+`{ "action": "MARKED" | "UNDONE", "at", "by", "count", "kobo", "reason" }`
+(`reason` for an undo only), read from the audit log.
+
+### `GET /admin/tout/days?from=YYYY-MM-DD&to=YYYY-MM-DD` → 200
+
+The daily record. Defaults: `to` = today (Lagos), `from` = 30 days before it;
+at most 92 days (400 otherwise; 400 for a date that is not a real
+`YYYY-MM-DD`, or `from` after `to`). Days before the first batch are not listed.
+
+```json
+{ "message": null, "from": "2026-11-15", "to": "2026-12-15",
+  "days": [ { "date": "2026-12-15", "carriedIn": 12, "received": 50, "used": 53, "usedKobo": 2650000, "carriedOver": 9 } ] }
+```
+
+`received`: the sizes of the batches started that day. `used`: cash payments
+that day, each under its own batch's rule. **`carriedOver = carriedIn +
+received − used`**, and `carriedIn` is the day before's `carriedOver` (0 on the
+first batch's day): computed, never typed or stored.
+
+### `GET /admin/tout/months?year=YYYY` → 200
+
+The 12 Lagos months of `year` (default: this year; 400 if not `20YY`):
+
+```json
+{ "message": null, "year": 2026,
+  "months": [ { "month": "2026-12", "tickets": { "count": 812, "kobo": 40600000 }, "passes": { "count": 3, "kobo": 4500000 }, "tout": { "count": 812, "kobo": 40600000 } } ] }
+```
+
+`tickets` and `passes`: all cash of the month. `tout`: what the batches counted
+(ticket cash, plus pass cash in batches that include it).
+
+### `PATCH /admin/tout/settings` → 200
+
+`{ "batchSize"?: 1–1000, "warnLeft"?: 0–1000, "includePassCash"?: boolean }`.
+Answers the three settings. The cap and `includePassCash` apply from the next
+batch; `warnLeft` applies now. Audited `SETTINGS_CHANGED` (target
+`site_setting`) with `toutBatchSize`, `toutWarnLeft`, `toutIncludePassCash`
+before and after. 400 for a value out of range.
+
+### `POST /admin/tout/batches` → 201 (new) or 200 (repeat of the same key)
+
+`{ "size"?: 1–1000, "idempotencyKey": "<1–100 characters>" }`. Records that Tout
+gave a new batch (`size` defaults to the cap setting). Started on the database
+clock, numbered in order, one at a time per site. Answers the batch (as in the
+list). A repeat of the same key answers the same batch with 200: a double click
+records one batch. Audited `TOUT_BATCH_STARTED` (`seq`, `size`,
+`includePassCash`).
+
+### `PATCH /admin/tout/batches/:seq` → 200
+
+`{ "size": 1–1000 }`. Corrects the **latest** batch's size (409 "Only the
+latest batch's size can be corrected." for an older one; 404 for none). Audited
+`TOUT_BATCH_SIZE_CHANGED` (`seq`, `size` from and to). Answers the batch.
+
+### `POST /admin/tout/batches/:seq/handed-over` → 200
+
+"Cash handed over to Tout" for the batch. Stores, in the same statement, the
+batch's count and cash at that moment (under its own pass-cash rule) with the
+admin and the time. 409 if it is already marked (a double click marks once).
+Audited `TOUT_HANDED_OVER` (`seq`, `count`, `kobo`). Answers the batch.
+
+### `POST /admin/tout/batches/:seq/handed-over/undo` → 200
+
+`{ "reason": "<3–300 characters once trimmed>" }` (400 without one). Removes
+the mark and its snapshot; the mark can be set again later (a new snapshot).
+409 if the batch is not marked. Audited `TOUT_HANDED_OVER_UNDONE` (`seq`,
+`reason`, and the undone `count` and `kobo`); the batch's `history` shows both.
+
+---
+
 ## Admin: reports and the audit view (ADMIN only, read-only)
 
 Sprint 5a. Every route here is `GET`, ADMIN only, and changes nothing. There
@@ -1745,7 +1879,7 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `CATEGORY_CREATED` | code, name, priceKobo |
 | `CATEGORY_UPDATED` | code, name, isActive |
 | `CATEGORY_PRICE_CHANGED` | code, priceKobo |
-| `SETTINGS_CHANGED` | displayName, paymentWindowMinutes, transferWindowMinutes (TRANSFER-1; shown since PASS-1), receiptOrgName, receiptContactLine, passMinAmountKobo (PASS-1) |
+| `SETTINGS_CHANGED` | displayName, paymentWindowMinutes, transferWindowMinutes (TRANSFER-1; shown since PASS-1), receiptOrgName, receiptContactLine, passMinAmountKobo (PASS-1), toutBatchSize, toutWarnLeft, toutIncludePassCash (TOUT-1) |
 | `GATE_CREATED` | code, name, direction |
 | `GATE_UPDATED` | code, name, isActive |
 | `USER_CREATED` | username, role, gateCode |
@@ -1771,6 +1905,10 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `PASS_LINK_REVOKED` | plate, periodSeq, reason (`ADMIN`, `EMAIL_FAILED` or `CANCELLED`), note |
 | `PASS_ONLINE_PAID` | plate, periodSeq, amountKobo, method, reference, startDate, endDate |
 | `PASS_RECEIPT_EMAIL_RESENT` | plate, periodSeq (PASS-2b; never the address or the text) |
+| `TOUT_BATCH_STARTED` | seq, size, includePassCash (TOUT-1; a batch by its number, never its id) |
+| `TOUT_BATCH_SIZE_CHANGED` | seq, size (from/to) |
+| `TOUT_HANDED_OVER` | seq, count, kobo (the snapshot) |
+| `TOUT_HANDED_OVER_UNDONE` | seq, reason, count, kobo (the undone snapshot) |
 
 CSV columns: `Time (Lagos), Action, By, Details` (the allowed fields as
 `field: value; field: from -> to`).

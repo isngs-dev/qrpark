@@ -258,6 +258,12 @@ enum AuditAction {
   PASS_PAYMENT_CHECK_ASKED // an admin asked for a verify now ("Check payment now"); it changes nothing itself
   MAIL_TEST_SENT // an admin's test email from Settings (sent, refused or off)
 
+  // TOUT-1 (0015): Tout's batches of cash slots. Counting never touches a payment.
+  TOUT_BATCH_STARTED // a batch recorded (seq, size, include pass cash)
+  TOUT_BATCH_SIZE_CHANGED // the latest batch's size corrected (from, to)
+  TOUT_HANDED_OVER // cash handed over to Tout for a batch (the snapshot: payments, kobo)
+  TOUT_HANDED_OVER_UNDONE // that mark undone, with a required reason
+
   @@map("audit_action")
 }
 
@@ -287,6 +293,7 @@ model Site {
   passVisits         PassVisit[]
   passPayLinks       PassPayLink[]
   emailMessages      EmailMessage[]
+  toutBatches        ToutBatch[]
 
   @@map("site")
 }
@@ -312,6 +319,12 @@ model SiteSetting {
 
   // PASS-1: the lowest amount an admin may type for a pass period, in kobo. NULL = off (the default).
   passMinAmountKobo Int? @map("pass_min_amount_kobo")
+
+  // TOUT-1 (0015): the size offered for Tout's next batch (1-1000), the warning level (slots
+  // left, 0-1000), and whether the next batch counts pass cash. Each batch keeps its own copy.
+  toutBatchSize       Int     @default(50) @map("tout_batch_size")
+  toutWarnLeft        Int     @default(10) @map("tout_warn_left")
+  toutIncludePassCash Boolean @default(false) @map("tout_include_pass_cash")
 
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -381,12 +394,14 @@ model AppUser {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  payments         Payment[]
-  attentionHandled Payment[]   @relation("PaymentAttentionResolvedBy")
-  issued           Ticket[]    @relation("TicketOperator")
-  validated        Ticket[]    @relation("TicketValidatedBy")
-  scanEvents       ScanEvent[]
-  auditLogs        AuditLog[]
+  payments              Payment[]
+  attentionHandled      Payment[]   @relation("PaymentAttentionResolvedBy")
+  issued                Ticket[]    @relation("TicketOperator")
+  validated             Ticket[]    @relation("TicketValidatedBy")
+  scanEvents            ScanEvent[]
+  auditLogs             AuditLog[]
+  toutBatchesStarted    ToutBatch[] @relation("ToutBatchStartedBy")
+  toutBatchesHandedOver ToutBatch[] @relation("ToutBatchHandedOverBy")
 
   filesUploaded    StoredFile[]  @relation("StoredFileUploadedBy")
   passesCreated    Pass[]        @relation("PassCreatedBy")
@@ -911,4 +926,39 @@ model AuditLog {
   @@index([siteId, occurredAt])
   @@index([siteId, targetType, targetId])
   @@map("audit_log")
+}
+
+// ---------------------------------------------------------------------------
+// TOUT-1 (0015): Tout's batches of cash slots
+// ---------------------------------------------------------------------------
+
+// One row per batch of cash slots Tout gives the market. The count of a batch is
+// never stored: it is read from the cash payments (paid_at in [started_at, the
+// next batch's started_at)). The guard tout_batch_guard keeps seq, started_at,
+// started_by, include_pass_cash and the key; the size changes only on the latest
+// batch; the handed-over mark and its snapshot change only together.
+model ToutBatch {
+  id              String   @id @default(uuid()) @db.Uuid
+  siteId          String   @map("site_id") @db.Uuid
+  site            Site     @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  seq             Int
+  size            Int
+  includePassCash Boolean  @map("include_pass_cash")
+  startedAt       DateTime @default(now()) @map("started_at") @db.Timestamptz(6)
+  startedById     String   @map("started_by") @db.Uuid
+  startedBy       AppUser  @relation("ToutBatchStartedBy", fields: [startedById], references: [id], onDelete: Restrict)
+  idempotencyKey  String   @unique @map("idempotency_key")
+
+  // "Cash handed over to Tout": who, when, and the batch's count and cash at that moment.
+  handedOverAt    DateTime? @map("handed_over_at") @db.Timestamptz(6)
+  handedOverById  String?   @map("handed_over_by") @db.Uuid
+  handedOverBy    AppUser?  @relation("ToutBatchHandedOverBy", fields: [handedOverById], references: [id], onDelete: Restrict)
+  handedOverCount Int?      @map("handed_over_count")
+  handedOverKobo  Int?      @map("handed_over_kobo")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([siteId, seq])
+  @@map("tout_batch")
 }

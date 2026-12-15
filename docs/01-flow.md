@@ -211,6 +211,24 @@ the original issuer. Every miss is the same 404.
   Their figures are also text: each column of the trend and hour charts is
   labelled with its amount and number of payments, the cash/card bar with both
   shares, and the vehicle-type chart is a table.
+- **Cash (Tout)** (TOUT-1): Tout gives the market batches of cash "slots"
+  (50 by default); one booth cash payment uses one slot. The page only counts,
+  from the cash payments themselves; it never stops, delays or refuses a cash
+  payment, and nothing of it reaches the booth app.
+  - The current batch (used of its size), the running balance (unused slots
+    carry forward; over-use shows as "over") and a warning banner when 10 or
+    fewer slots are left (editable).
+  - "Record a new batch from Tout" (a double click records one), and a
+    correction of the latest batch's size.
+  - Per batch, "Mark cash handed over to Tout": it keeps the batch's count and
+    cash at that moment ("handed over: N slots, ₦X"); a payment taken later
+    shows as "taken after the mark". An undo needs a reason; the history shows
+    every mark and undo.
+  - The daily record (carried in, received, used, carried over = carried in +
+    received − used, computed) and the monthly cash (tickets, passes, counted
+    for Tout), on Lagos dates.
+  - Settings: the cap and "include pass cash" (off by default) apply from the
+    next batch; the warning level applies now. Every change is audited.
 - **Dashboard**: a **one-day** view (today unless another day is chosen):
   tickets issued that day (paid, unpaid, validated, in progress, never
   validated), revenue (cash, card, total) and what is not revenue (duplicate

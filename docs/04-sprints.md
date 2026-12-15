@@ -238,6 +238,27 @@ the test API; no live keys anywhere.
 
 ---
 
+## Job TOUT-1 — Cash (Tout) (decided 2026-12-15)
+
+An admin page that counts booth cash payments against Tout's batches of cash
+slots (backend and portal only; no Android change). Migration 0015 (adds only):
+`tout_batch`, three settings, four audit actions, a partial index. The count is
+read from the cash payments, never stored; the cash path never reads a Tout
+table ("Tout never blocks cash"). Running balance, daily record (carried over
+computed), monthly cash, "cash handed over to Tout" per batch with a snapshot,
+undo with a reason. Plan: `.evidence/TOUT-1-plan.md`.
+
+**Checklist:** concurrent cash from two booths counted exactly; a cash payment
+completes with the Tout table locked; Lagos midnight and month end; the
+snapshot and "taken after"; the empty state; ADMIN only; every change audited;
+fail-when-removed for each rule; the dry run of 0015 and a code-only rollback
+rehearsed.
+
+The exit-screen label ("Scan the ticket or pass sticker") is a separate job,
+EXIT-LABEL (an APK in every flavour).
+
+---
+
 ## Sprint 7 — Paystack Terminal (M960) — blocked
 
 Starts only after Paystack answers the open questions (integration method,

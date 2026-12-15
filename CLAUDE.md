@@ -343,6 +343,17 @@ PASS-2 (payment link), PASS-4.
 - **Cash cannot be verified by the system.** The controls are the record of
   every confirmation and the admin Finance page, where recorded cash is
   compared with the physical cash.
+- **Cash (Tout)** (TOUT-1, decided 2026-12-15): Tout gives the market batches
+  of cash "slots" (cap default 50, editable); one booth cash payment uses one.
+  We only count, and **Tout never blocks cash**: the count is read from the
+  cash payments themselves (CASH, SUCCESS, `paid_at` in the batch's half-open
+  interval), never stored or incremented; the cash path never reads a Tout
+  table; the warning (10 left by default) is a banner on the admin page only.
+  Counting starts at the first batch; a running balance (unused carries
+  forward, over-use negative); carried over is computed. The cap and "include
+  pass cash" (off by default) apply from the next batch. "Cash handed over to
+  Tout" is a mark per batch with a snapshot (count and kobo at that moment);
+  an undo needs a reason. ADMIN only; every change audited.
 - **Card:** the ticket becomes PAID only when the payment's own gateway
   confirms. A pass payment uses the server's gateway too (PASS-2c) and is
   settled only by that gateway's verify answer, never by a webhook body.

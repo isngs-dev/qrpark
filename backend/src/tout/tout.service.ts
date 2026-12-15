@@ -1,0 +1,429 @@
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { AuditService, changes } from '../audit/audit.service';
+import { PrismaService } from '../prisma.service';
+import { personLabel } from '../reports/report-rules';
+import { SiteService } from '../site.service';
+import { dayRange, ledger, NO_BATCH, sizeError, undoReason, warnError, warning, type DayTotals } from './tout-rules';
+
+/**
+ * TOUT-1: "Cash (Tout)" (docs/api.md, "Admin: cash (Tout)"). ADMIN only.
+ *
+ * THE COUNT IS NEVER STORED. A batch's used slots are read from the cash payments themselves:
+ * method CASH, status SUCCESS (a cash payment is SUCCESS from the moment it exists and never
+ * changes), paid_at (the database clock) in [the batch's started_at, the next batch's started_at),
+ * a ticket's, or a pass period's when the batch counts pass cash. Half-open intervals that follow
+ * each other: every cash payment falls in exactly one batch, once. No counter, so no increment to
+ * lose, double or fail, and nothing of Tout's inside the cash sale: the booth's cash path never
+ * reads or writes a table of this module ("Tout never blocks cash", tested).
+ *
+ * Reads run with a short lock timeout: if the Tout table is locked or broken, this page answers
+ * "unavailable"; nothing else waits.
+ *
+ * The page and the answers carry batch numbers (seq) only: never a payment's or a batch's id, a
+ * reference or a token. Audit rows name the batch by its number.
+ */
+
+/** The cash payments a batch counts (its rule, its interval), with the batch's number. $1 = site. */
+const BATCHES = `
+  b AS (
+    SELECT tb.seq, tb.size, tb.include_pass_cash, tb.started_at,
+           lead(tb.started_at) OVER (ORDER BY tb.seq) AS ends_at
+      FROM tout_batch tb WHERE tb.site_id = $1::uuid),
+  c AS (
+    SELECT b.seq, p.amount_kobo, p.paid_at
+      FROM b JOIN payment p
+        ON p.site_id = $1::uuid AND p.method = 'CASH' AND p.status = 'SUCCESS'
+       AND p.paid_at >= b.started_at AND (b.ends_at IS NULL OR p.paid_at < b.ends_at)
+       AND (p.ticket_id IS NOT NULL OR (b.include_pass_cash AND p.pass_period_id IS NOT NULL)))`;
+
+const LOCK_TIMEOUT_MS = 2000;
+const UNAVAILABLE = 'The Tout count is unavailable right now. Cash payments are not affected; try again in a moment.';
+
+type Tx = Prisma.TransactionClient;
+const n = (v: unknown) => Number(v ?? 0);
+
+interface BatchRow {
+  seq: number;
+  size: number;
+  include_pass_cash: boolean;
+  started_at: Date;
+  s_name: string | null;
+  s_del: Date | null;
+  handed_over_at: Date | null;
+  h_name: string | null;
+  h_del: Date | null;
+  handed_over_count: number | null;
+  handed_over_kobo: number | null;
+  used: bigint | number;
+  kobo: bigint | number;
+}
+
+@Injectable()
+export class ToutService {
+  private readonly logger = new Logger(ToutService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly site: SiteService,
+    private readonly audit: AuditService,
+  ) {}
+
+  /** A read in its own transaction with a short lock timeout: a locked Tout table makes the page unavailable, never slow. */
+  private async read<T>(fn: (tx: Tx, siteId: string) => Promise<T>): Promise<T> {
+    const siteId = await this.site.getId();
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRawUnsafe(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT_MS}ms'`);
+        await tx.$executeRawUnsafe(`SET LOCAL statement_timeout = '${LOCK_TIMEOUT_MS * 5}ms'`);
+        return fn(tx, siteId);
+      });
+    } catch (e) {
+      if (e instanceof BadRequestException) throw e;
+      // Counts only in the log: never an id, an amount or a name.
+      this.logger.warn('tout: count unavailable (database answer: ' + errorCode(e) + ')');
+      throw new ServiceUnavailableException(UNAVAILABLE);
+    }
+  }
+
+  private async settings(tx: Tx, siteId: string) {
+    const s = await tx.siteSetting.findUniqueOrThrow({
+      where: { siteId },
+      select: { toutBatchSize: true, toutWarnLeft: true, toutIncludePassCash: true },
+    });
+    return { batchSize: s.toutBatchSize, warnLeft: s.toutWarnLeft, includePassCash: s.toutIncludePassCash };
+  }
+
+  /** Every batch with its count and cash, newest first. */
+  private async batchRows(tx: Tx, siteId: string): Promise<BatchRow[]> {
+    return tx.$queryRawUnsafe<BatchRow[]>(
+      `WITH ${BATCHES}
+       SELECT tb.seq, tb.size, tb.include_pass_cash, tb.started_at,
+              su.name AS s_name, su.deleted_at AS s_del,
+              tb.handed_over_at, hu.name AS h_name, hu.deleted_at AS h_del, tb.handed_over_count, tb.handed_over_kobo,
+              (SELECT count(*) FROM c WHERE c.seq = tb.seq) AS used,
+              (SELECT coalesce(sum(c.amount_kobo), 0) FROM c WHERE c.seq = tb.seq) AS kobo
+         FROM tout_batch tb
+         JOIN app_user su ON su.id = tb.started_by
+         LEFT JOIN app_user hu ON hu.id = tb.handed_over_by
+        WHERE tb.site_id = $1::uuid
+        ORDER BY tb.seq DESC`,
+      siteId,
+    );
+  }
+
+  private batchView(r: BatchRow) {
+    const used = n(r.used);
+    const kobo = n(r.kobo);
+    return {
+      seq: r.seq,
+      size: r.size,
+      includePassCash: r.include_pass_cash,
+      startedAt: r.started_at,
+      startedBy: personLabel(r.s_name, r.s_del),
+      used,
+      kobo,
+      left: r.size - used,
+      handedOver: r.handed_over_at
+        ? {
+            at: r.handed_over_at,
+            by: personLabel(r.h_name, r.h_del),
+            count: r.handed_over_count!,
+            kobo: r.handed_over_kobo!,
+            // Taken after the mark: what the batch holds now beyond its snapshot (payments never leave).
+            after: { count: used - r.handed_over_count!, kobo: kobo - r.handed_over_kobo! },
+          }
+        : null,
+    };
+  }
+
+  /** GET /admin/tout: the settings, the current batch, the running balance and the banner. */
+  async overview() {
+    return this.read(async (tx, siteId) => {
+      const settings = await this.settings(tx, siteId);
+      const rows = await this.batchRows(tx, siteId);
+      if (rows.length === 0) return { settings, message: NO_BATCH, current: null, balance: null, warning: null };
+      const [t] = await tx.$queryRawUnsafe<Array<{ received: bigint; used: bigint }>>(
+        `WITH ${BATCHES} SELECT (SELECT coalesce(sum(size), 0) FROM b) AS received, (SELECT count(*) FROM c) AS used`,
+        siteId,
+      );
+      const received = n(t.received);
+      const used = n(t.used);
+      const left = received - used;
+      return {
+        settings,
+        message: null,
+        current: this.batchView(rows[0]),
+        balance: { received, used, left },
+        warning: warning(left, settings.warnLeft),
+      };
+    });
+  }
+
+  /** GET /admin/tout/batches: every batch, newest first, with its handed-over history (marks and undos). */
+  async batches() {
+    return this.read(async (tx, siteId) => {
+      const rows = await this.batchRows(tx, siteId);
+      if (rows.length === 0) return { message: NO_BATCH, batches: [] };
+      const history = await tx.$queryRawUnsafe<Array<{ target_id: string; action: string; occurred_at: Date; detail: any; u_name: string | null; u_del: Date | null }>>(
+        `SELECT a.target_id, a.action::text AS action, a.occurred_at, a.detail, u.name AS u_name, u.deleted_at AS u_del
+           FROM audit_log a LEFT JOIN app_user u ON u.id = a.actor_id
+          WHERE a.site_id = $1::uuid AND a.target_type = 'tout_batch'
+            AND a.action::text IN ('TOUT_HANDED_OVER', 'TOUT_HANDED_OVER_UNDONE')
+          ORDER BY a.occurred_at, a.id`,
+        siteId,
+      );
+      return {
+        message: null,
+        batches: rows.map((r) => ({
+          ...this.batchView(r),
+          history: history
+            .filter((h) => h.target_id === String(r.seq))
+            .map((h) => ({
+              action: h.action === 'TOUT_HANDED_OVER' ? 'MARKED' : 'UNDONE',
+              at: h.occurred_at,
+              by: personLabel(h.u_name, h.u_del),
+              count: typeof h.detail?.count === 'number' ? h.detail.count : null,
+              kobo: typeof h.detail?.kobo === 'number' ? h.detail.kobo : null,
+              reason: h.action === 'TOUT_HANDED_OVER_UNDONE' && typeof h.detail?.reason === 'string' ? h.detail.reason : null,
+            })),
+        })),
+      };
+    });
+  }
+
+  /** GET /admin/tout/days: the daily record (Lagos dates, database clock); carried over is computed. */
+  async days(q: { from?: string; to?: string }) {
+    return this.read(async (tx, siteId) => {
+      const [{ today }] = await tx.$queryRawUnsafe<Array<{ today: string }>>(`SELECT lagos_today()::text AS today`);
+      const range = dayRange(q, today);
+      if ('error' in range) throw new BadRequestException(range.error);
+      const raw = await tx.$queryRawUnsafe<Array<{ date: string; received: bigint; used: bigint; used_kobo: bigint }>>(
+        `WITH ${BATCHES},
+           first AS (SELECT lagos_date(min(started_at)) AS d FROM b),
+           days AS (SELECT gs::date AS d FROM first, generate_series(first.d, greatest(lagos_today(), first.d), interval '1 day') gs WHERE first.d IS NOT NULL)
+         SELECT days.d::text AS date,
+                (SELECT coalesce(sum(b.size), 0) FROM b WHERE lagos_date(b.started_at) = days.d) AS received,
+                (SELECT count(*) FROM c WHERE lagos_date(c.paid_at) = days.d) AS used,
+                (SELECT coalesce(sum(c.amount_kobo), 0) FROM c WHERE lagos_date(c.paid_at) = days.d) AS used_kobo
+           FROM days ORDER BY days.d`,
+        siteId,
+      );
+      if (raw.length === 0) return { message: NO_BATCH, from: range.from, to: range.to, days: [] };
+      const all = ledger(raw.map<DayTotals>((r) => ({ date: r.date, received: n(r.received), used: n(r.used), usedKobo: n(r.used_kobo) })));
+      return { message: null, from: range.from, to: range.to, days: all.filter((d) => d.date >= range.from && d.date <= range.to) };
+    });
+  }
+
+  /** GET /admin/tout/months: per Lagos month of [year], ticket cash, pass cash and the Tout total (kobo). */
+  async months(q: { year?: string }) {
+    return this.read(async (tx, siteId) => {
+      const [{ today }] = await tx.$queryRawUnsafe<Array<{ today: string }>>(`SELECT lagos_today()::text AS today`);
+      const year = q.year ?? today.slice(0, 4);
+      if (!/^20\d{2}$/.test(year)) throw new BadRequestException('year is a year, YYYY.');
+      const rows = await tx.$queryRawUnsafe<Array<{ month: string; t_n: bigint; t_k: bigint; p_n: bigint; p_k: bigint; o_n: bigint; o_k: bigint }>>(
+        `WITH ${BATCHES},
+           m AS (SELECT to_char(make_date($2::int, k, 1), 'YYYY-MM') AS month FROM generate_series(1, 12) k),
+           cash AS (SELECT to_char(lagos_date(p.paid_at), 'YYYY-MM') AS month, p.ticket_id IS NOT NULL AS is_ticket, p.amount_kobo
+                      FROM payment p
+                     WHERE p.site_id = $1::uuid AND p.method = 'CASH' AND p.status = 'SUCCESS'
+                       AND lagos_date(p.paid_at) >= make_date($2::int, 1, 1) AND lagos_date(p.paid_at) < make_date($2::int + 1, 1, 1)),
+           tout AS (SELECT to_char(lagos_date(c.paid_at), 'YYYY-MM') AS month, c.amount_kobo FROM c)
+         SELECT m.month,
+                (SELECT count(*) FROM cash WHERE cash.month = m.month AND is_ticket) AS t_n,
+                (SELECT coalesce(sum(amount_kobo), 0) FROM cash WHERE cash.month = m.month AND is_ticket) AS t_k,
+                (SELECT count(*) FROM cash WHERE cash.month = m.month AND NOT is_ticket) AS p_n,
+                (SELECT coalesce(sum(amount_kobo), 0) FROM cash WHERE cash.month = m.month AND NOT is_ticket) AS p_k,
+                (SELECT count(*) FROM tout WHERE tout.month = m.month) AS o_n,
+                (SELECT coalesce(sum(amount_kobo), 0) FROM tout WHERE tout.month = m.month) AS o_k
+           FROM m ORDER BY m.month`,
+        siteId,
+        Number(year),
+      );
+      const [{ any }] = await tx.$queryRawUnsafe<Array<{ any: boolean }>>(`SELECT EXISTS (SELECT 1 FROM tout_batch WHERE site_id = $1::uuid) AS any`, siteId);
+      return {
+        message: any ? null : NO_BATCH,
+        year: Number(year),
+        months: rows.map((r) => ({
+          month: r.month,
+          tickets: { count: n(r.t_n), kobo: n(r.t_k) },
+          passes: { count: n(r.p_n), kobo: n(r.p_k) },
+          tout: { count: n(r.o_n), kobo: n(r.o_k) },
+        })),
+      };
+    });
+  }
+
+  /** PATCH /admin/tout/settings: for the NEXT batch only; audited SETTINGS_CHANGED with before and after. */
+  async updateSettings(body: { batchSize?: unknown; warnLeft?: unknown; includePassCash?: unknown }, actorId: string) {
+    if (body.batchSize !== undefined && sizeError(body.batchSize)) throw new BadRequestException(sizeError(body.batchSize));
+    if (body.warnLeft !== undefined && warnError(body.warnLeft)) throw new BadRequestException(warnError(body.warnLeft));
+    if (body.includePassCash !== undefined && typeof body.includePassCash !== 'boolean') throw new BadRequestException('includePassCash is true or false.');
+    const siteId = await this.site.getId();
+    return this.prisma.$transaction(async (tx) => {
+      const select = { toutBatchSize: true, toutWarnLeft: true, toutIncludePassCash: true } as const;
+      const before = await tx.siteSetting.findUniqueOrThrow({ where: { siteId }, select });
+      const after = await tx.siteSetting.update({
+        where: { siteId },
+        data: {
+          ...(body.batchSize !== undefined ? { toutBatchSize: body.batchSize as number } : {}),
+          ...(body.warnLeft !== undefined ? { toutWarnLeft: body.warnLeft as number } : {}),
+          ...(body.includePassCash !== undefined ? { toutIncludePassCash: body.includePassCash as boolean } : {}),
+        },
+        select,
+      });
+      const changed = changes(before, after, ['toutBatchSize', 'toutWarnLeft', 'toutIncludePassCash']);
+      if (Object.keys(changed).length > 0) {
+        await this.audit.record({ client: tx, actorId, action: 'SETTINGS_CHANGED', targetType: 'site_setting', targetId: siteId, detail: changed });
+      }
+      return { batchSize: after.toutBatchSize, warnLeft: after.toutWarnLeft, includePassCash: after.toutIncludePassCash };
+    });
+  }
+
+  /**
+   * POST /admin/tout/batches: Tout gave a new batch. One per idempotency key (a double click records
+   * one); batches are recorded one at a time per site (an advisory lock), numbered in order, each
+   * starting after the last (the guard). It copies the pass-cash setting: settings apply from the
+   * next batch, so past days never change.
+   */
+  async startBatch(body: { size?: unknown; idempotencyKey: string }, actorId: string) {
+    const siteId = await this.site.getId();
+    const created = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('tout_batch:' || $1))`, siteId);
+      const replay = await tx.toutBatch.findUnique({ where: { idempotencyKey: body.idempotencyKey }, select: { siteId: true, seq: true } });
+      if (replay) {
+        if (replay.siteId !== siteId) throw new ConflictException('This request was already used.');
+        return { created: false, seq: replay.seq };
+      }
+      const s = await this.settings(tx, siteId);
+      const size = body.size === undefined ? s.batchSize : body.size;
+      if (sizeError(size)) throw new BadRequestException(sizeError(size));
+      const [{ seq }] = await tx.$queryRawUnsafe<Array<{ seq: number }>>(
+        `INSERT INTO tout_batch (id, site_id, seq, size, include_pass_cash, started_at, started_by, idempotency_key, updated_at)
+         SELECT gen_random_uuid(), $1::uuid, coalesce(max(seq), 0) + 1, $2::int, $3::boolean, clock_timestamp(), $4::uuid, $5, now()
+           FROM tout_batch WHERE site_id = $1::uuid
+         RETURNING seq`,
+        siteId,
+        size,
+        s.includePassCash,
+        actorId,
+        body.idempotencyKey,
+      );
+      await this.audit.record({
+        client: tx,
+        actorId,
+        action: 'TOUT_BATCH_STARTED',
+        targetType: 'tout_batch',
+        targetId: String(seq),
+        detail: { seq, size: size as number, includePassCash: s.includePassCash },
+      });
+      return { created: true, seq };
+    });
+    return { created: created.created, batch: await this.batchBySeq(created.seq) };
+  }
+
+  private async batchBySeq(seq: number) {
+    const { batches } = await this.batches();
+    const b = batches.find((x) => x.seq === seq);
+    if (!b) throw new NotFoundException('No such batch.');
+    return b;
+  }
+
+  private async lockBatch(tx: Tx, siteId: string, seq: number) {
+    const [row] = await tx.$queryRawUnsafe<Array<{ id: string; size: number; handed_over_at: Date | null; handed_over_count: number | null; handed_over_kobo: number | null; latest: boolean }>>(
+      `SELECT tb.id::text AS id, tb.size, tb.handed_over_at, tb.handed_over_count, tb.handed_over_kobo,
+              NOT EXISTS (SELECT 1 FROM tout_batch x WHERE x.site_id = tb.site_id AND x.seq > tb.seq) AS latest
+         FROM tout_batch tb WHERE tb.site_id = $1::uuid AND tb.seq = $2::int FOR UPDATE`,
+      siteId,
+      seq,
+    );
+    if (!row) throw new NotFoundException('No such batch.');
+    return row;
+  }
+
+  /** PATCH /admin/tout/batches/:seq: correct the latest batch's size; audited with before and after. */
+  async correctSize(seq: number, size: unknown, actorId: string) {
+    if (sizeError(size)) throw new BadRequestException(sizeError(size));
+    const siteId = await this.site.getId();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext('tout_batch:' || $1))`, siteId);
+      const b = await this.lockBatch(tx, siteId, seq);
+      if (!b.latest) throw new ConflictException("Only the latest batch's size can be corrected.");
+      if (b.size === size) return;
+      await tx.$executeRawUnsafe(`UPDATE tout_batch SET size = $2::int, updated_at = now() WHERE id = $1::uuid`, b.id, size);
+      await this.audit.record({
+        client: tx,
+        actorId,
+        action: 'TOUT_BATCH_SIZE_CHANGED',
+        targetType: 'tout_batch',
+        targetId: String(seq),
+        detail: { seq, size: { from: b.size, to: size as number } },
+      });
+    });
+    return this.batchBySeq(seq);
+  }
+
+  /**
+   * POST /admin/tout/batches/:seq/handed-over: "cash handed over to Tout". Stores, in the same
+   * statement, the batch's count and cash at that moment (its own pass-cash rule). Audited.
+   */
+  async markHandedOver(seq: number, actorId: string) {
+    const siteId = await this.site.getId();
+    await this.prisma.$transaction(async (tx) => {
+      const b = await this.lockBatch(tx, siteId, seq);
+      if (b.handed_over_at) throw new ConflictException('This batch is already marked handed over.');
+      const [snap] = await tx.$queryRawUnsafe<Array<{ count: number; kobo: number }>>(
+        `WITH ${BATCHES},
+           s AS (SELECT count(*)::int AS count, coalesce(sum(amount_kobo), 0)::int AS kobo FROM c WHERE c.seq = $2::int)
+         UPDATE tout_batch tb SET handed_over_at = now(), handed_over_by = $3::uuid,
+                handed_over_count = s.count, handed_over_kobo = s.kobo, updated_at = now()
+           FROM s WHERE tb.id = $4::uuid
+         RETURNING tb.handed_over_count AS count, tb.handed_over_kobo AS kobo`,
+        siteId,
+        seq,
+        actorId,
+        b.id,
+      );
+      await this.audit.record({
+        client: tx,
+        actorId,
+        action: 'TOUT_HANDED_OVER',
+        targetType: 'tout_batch',
+        targetId: String(seq),
+        detail: { seq, count: snap.count, kobo: snap.kobo },
+      });
+    });
+    return this.batchBySeq(seq);
+  }
+
+  /** POST /admin/tout/batches/:seq/handed-over/undo: removes the mark and its snapshot; a reason is required; audited. */
+  async undoHandedOver(seq: number, rawReason: unknown, actorId: string) {
+    const r = undoReason(rawReason);
+    if ('error' in r) throw new BadRequestException(r.error);
+    const siteId = await this.site.getId();
+    await this.prisma.$transaction(async (tx) => {
+      const b = await this.lockBatch(tx, siteId, seq);
+      if (!b.handed_over_at) throw new ConflictException('This batch is not marked handed over.');
+      await tx.$executeRawUnsafe(
+        `UPDATE tout_batch SET handed_over_at = NULL, handed_over_by = NULL, handed_over_count = NULL, handed_over_kobo = NULL, updated_at = now()
+          WHERE id = $1::uuid`,
+        b.id,
+      );
+      await this.audit.record({
+        client: tx,
+        actorId,
+        action: 'TOUT_HANDED_OVER_UNDONE',
+        targetType: 'tout_batch',
+        targetId: String(seq),
+        detail: { seq, reason: r.reason, count: b.handed_over_count, kobo: b.handed_over_kobo },
+      });
+    });
+    return this.batchBySeq(seq);
+  }
+}
+
+/** The database's error code only (e.g. 55P03 lock_not_available), never its message. */
+function errorCode(e: unknown): string {
+  const code = (e as { code?: unknown; meta?: { code?: unknown } })?.meta?.code ?? (e as { code?: unknown })?.code;
+  return typeof code === 'string' && /^[A-Z0-9]{1,8}$/.test(code) ? code : 'unknown';
+}

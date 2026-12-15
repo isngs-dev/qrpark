@@ -54,6 +54,10 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
   contact line, payment window); locations; operators (create, assign,
   deactivate, delete, reset password); transactions list/search/detail;
   incomplete sessions; finance / revenue (cash vs card); dashboard; CSV export.
+- Cash (Tout) (TOUT-1): counting booth cash payments against Tout's batches of
+  cash slots, the running balance, the daily record and monthly cash, and the
+  "cash handed over to Tout" mark per batch. It only counts; it never blocks
+  a cash payment. No integration with Tout.
 
 **Deployment**
 - Test environment on one DigitalOcean droplet (Docker Compose, Caddy), seed
@@ -85,7 +89,8 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
 - Card payment (makePayment), POS transfers, NFC and terminal data on the
   Moniepoint P8 (card payment stays the server's gateway checkout)
 - Barrier integration
-- Occupancy / slot management
+- Occupancy / slot management (parking spaces; Tout's cash "slots" are a
+  count of cash payments, TOUT-1, not this)
 - Customer mobile app, customer accounts, SMS/email
 - Refunds, payment reversals, status corrections and supervisor overrides, in
   the app and in the admin (card refunds in the gateway's own dashboard only)
