@@ -209,3 +209,48 @@ test('T7 the database: a MAIL_TEST row has no pass; every other kind needs its p
     1,
   );
 });
+
+// ------------------------------------------------------------- PASS-4: "Reminder (sample)"
+
+const sendSample = (to: unknown, sample: unknown = 'REMINDER') => as(t, t.users.admin.id, 'POST', '/admin/mail/test', { to, sample });
+
+test('T8 PASS-4 "Reminder (sample)": the real reminder text with sample data (sample name, plate masked, end date 5 days ahead, database clock); kind MAIL_TEST, no pass touched, no PASS_REMINDER row; audited with sample REMINDER', async () => {
+  const reminders = () => t.prisma.emailMessage.count({ where: { kind: 'PASS_REMINDER' } });
+  const passes = () => t.prisma.pass.count({ where: { siteId: t.siteId } });
+  const [remindersBefore, passesBefore, sentBefore] = [await reminders(), await passes(), mail.sent.length];
+  const res = await sendSample('office@gsds.com.ng');
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.result, 'sent');
+  const m = mail.sent[sentBefore];
+  const [{ d }] = await t.prisma.$queryRaw<Array<{ d: Date }>>`SELECT (lagos_today() + 5) AS d`;
+  const long = new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(d).replace(',', '');
+  console.log(`  subject: ${m.subject}\n  text:\n${m.text.split('\n').map((l) => `    | ${l}`).join('\n')}`);
+  assert.equal(m.subject, `Your parking pass ends on ${new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' }).format(d)}`);
+  assert.match(m.text, /^Hello Sample,\n\nYour parking pass for ABC••••Y ends on /);
+  assert.ok(m.text.includes(`ends on ${long}.`));
+  assert.match(m.text, /visit the market office to renew/);
+  assert.ok(!/ABC123XY|\/pay|#|https?:|₦|amount/i.test(m.text + m.html), 'no full plate, link or amount');
+  const row = await t.prisma.emailMessage.findUniqueOrThrow({ where: { id: res.body.emailId } });
+  assert.deepEqual([row.kind, row.passId, row.passPeriodId, row.status], ['MAIL_TEST', null, null, 'ACCEPTED']);
+  assert.equal(await reminders(), remindersBefore, 'no PASS_REMINDER row');
+  assert.equal(await passes(), passesBefore, 'no pass made or touched');
+  const last = (await audits()).at(-1)!;
+  assert.deepEqual({ ...(last.detail as object), device: undefined }, { to: 'office@gsds.com.ng', result: 'sent', device: undefined, sample: 'REMINDER' });
+});
+
+test('T9 PASS-4 the sample goes through the same allow-list and limits: a stranger refused (never echoed), the hourly limit counts it; an unknown sample is a 400', async () => {
+  const sentBefore = mail.sent.length;
+  const refused = await sendSample('someone@example.com');
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.message, TEST_REFUSED_TEXT);
+  assert.ok(!JSON.stringify(refused.body).includes('example.com'));
+  for (let i = 0; i < TEST_PER_ADMIN_PER_HOUR; i += 1) assert.equal((await sendSample('office@gsds.com.ng')).status, 200);
+  const over = await sendSample('office@gsds.com.ng');
+  assert.equal(over.status, 429);
+  const plain = await sendTest('office@gsds.com.ng');
+  assert.equal(plain.status, 429, 'the plain test shares the limit');
+  assert.equal(mail.sent.length, sentBefore + TEST_PER_ADMIN_PER_HOUR);
+  const bad = await sendSample('office@gsds.com.ng', 'RECEIPT');
+  assert.equal(bad.status, 400);
+  console.log(`  stranger ${refused.status}; ${TEST_PER_ADMIN_PER_HOUR} samples 200; next ${over.status}; plain test ${plain.status}; sample "RECEIPT" ${bad.status}`);
+});

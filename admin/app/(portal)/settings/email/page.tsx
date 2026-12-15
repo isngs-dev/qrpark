@@ -30,7 +30,7 @@ export default async function TestEmailPage() {
   return (
     <Card
       title="Send test email"
-      description={`One fixed test message, nothing about any pass. At most ${s.perAdminPerHour} an hour for you and ${s.perSitePerDay} a day for the market. Every send is in the audit log.`}
+      description={`One fixed test message, or the renewal reminder with sample data; nothing about any pass. At most ${s.perAdminPerHour} an hour for you and ${s.perSitePerDay} a day for the market. Every send is in the audit log.`}
     >
       {notice ? <p className="mb-3 text-sm text-pending" data-testid="mail-delivery">{notice}</p> : null}
       <p className="mb-3 text-sm">

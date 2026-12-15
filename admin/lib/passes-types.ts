@@ -128,6 +128,74 @@ export interface EmailInfo {
 export interface PassEmails {
   link: EmailInfo | null;
   receipt: (EmailInfo & { resendable: boolean }) | null;
+  /** PASS-4: the renewal reminder of the latest paid period; null while no period has an end date. */
+  reminder?: ReminderInfo | null;
+}
+
+/** PASS-4: GET /admin/passes/:id emails.reminder. */
+export interface ReminderInfo {
+  /** null: no reminder row for the latest period (not due yet, or the pass ended without one). */
+  status: EmailStatus | null;
+  at: string | null;
+  error: string | null;
+  /** DATE columns as the backend sends them ("2026-12-15T00:00:00.000Z"). */
+  dueFrom: string;
+  endDate: string;
+  ended: boolean;
+}
+
+/** PASS-4: why a reminder was not sent, in plain words (never SendGrid's own text). */
+export const REMINDER_REASONS: Record<string, string> = {
+  'no-answer': 'SendGrid did not answer; to avoid a double email it was not tried again',
+  renewed: 'the pass was renewed before it went out',
+  ended: 'the pass had already ended',
+  cancelled: 'the pass was cancelled',
+  'no-address': 'the pass has no email address',
+  'mail-off': 'email is off on this server',
+  'refused-key': 'SendGrid refused our key (ask the server administrator)',
+  'refused-request': "SendGrid refused the message (check the holder's email address)",
+  'too-large': 'SendGrid refused the message as too large',
+  'rate-limited': 'SendGrid asked us to slow down',
+  'sendgrid-error': 'SendGrid could not take it',
+};
+
+/**
+ * PASS-4: the reminder's own words where the shared email words suggest sending again: there is
+ * no "send again" for a reminder (owner's decision 4), so a bounce points to the phone instead.
+ * DROPPED ("not delivered (SendGrid dropped it)") suggests nothing and keeps the shared words.
+ */
+export const REMINDER_STATUS_WORDS: Partial<Record<EmailStatus, string>> = {
+  BOUNCED: 'bounced: the address was refused. Check the email address and phone the holder',
+};
+
+const CALENDAR_DAY = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', year: 'numeric' });
+
+/** A DATE column ("2026-12-22T00:00:00.000Z", midnight UTC = 01:00 Lagos) as its calendar day, "22 Dec 2026". */
+export function calendarDate(iso: string): string {
+  return CALENDAR_DAY.format(new Date(iso));
+}
+
+/**
+ * PASS-4: the pass page's "Reminder:" line (plan section 6).
+ *   sent on <date> · <status words> | not yet: due from <date> | none: the pass ended on <date>
+ *   | not sent: <reason> | no period ends yet
+ * bad: shown in red (the holder did not get it).
+ */
+export function reminderLine(r: ReminderInfo | null | undefined, dayOf: (iso: string) => string): { text: string; bad: boolean } {
+  if (!r) return { text: 'no period ends yet (the pass is not paid)', bad: false };
+  if (!r.status) {
+    return r.ended
+      ? { text: `none: the pass ended on ${calendarDate(r.endDate)}`, bad: false }
+      : { text: `not yet: due from ${calendarDate(r.dueFrom)} (the pass ends on ${calendarDate(r.endDate)})`, bad: false };
+  }
+  if (r.status === 'SENDING') return { text: 'sending…', bad: false };
+  if (r.status === 'FAILED' || r.status === 'NOT_SENT' || r.status === 'NO_ANSWER') {
+    const reason = r.status === 'NO_ANSWER' ? REMINDER_REASONS['no-answer'] : (r.error && REMINDER_REASONS[r.error]) || 'the mail service refused it';
+    const informative = r.status === 'NOT_SENT' && (r.error === 'renewed' || r.error === 'ended');
+    return { text: `not sent: ${reason}`, bad: !informative };
+  }
+  const on = r.at ? `sent on ${dayOf(r.at)}` : 'sent';
+  return { text: `${on} · ${REMINDER_STATUS_WORDS[r.status] ?? EMAIL_STATUS_LABELS[r.status]}`, bad: EMAIL_STATUS_BAD.has(r.status) };
 }
 
 export type MailDelivery = 'off' | 'sendgrid-sandbox' | 'sendgrid';

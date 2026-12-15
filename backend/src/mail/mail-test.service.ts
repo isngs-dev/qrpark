@@ -5,6 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { RedisService } from '../redis.service';
 import { EMAIL_FAILED_TEXT } from '../passes/pass-links.service';
 import { MailService, mailDelivery, type MailMessage } from './mail.service';
+import { passReminderEmail } from './pass-reminder-email';
 
 /**
  * PASS-2c: the admin's "Send test email" (Settings). Written new.
@@ -24,6 +25,18 @@ import { MailService, mailDelivery, type MailMessage } from './mail.service';
  * The result is honest: "sent" means SendGrid accepted it; delivery is shown
  * when SendGrid's signed event arrives (email_message MAIL_TEST row).
  */
+
+/**
+ * PASS-4: what the test email holds. TEST: the fixed test message. REMINDER: the real
+ * renewal reminder text with SAMPLE data (a sample name, a sample plate masked, an end
+ * date 5 days ahead), so the reminder can be seen in an inbox before any pass is due. Both
+ * go through the same allow-list and limits, as kind MAIL_TEST: no pass is touched and no
+ * PASS_REMINDER row is made.
+ */
+export const TEST_SAMPLES = ['TEST', 'REMINDER'] as const;
+export type TestSample = (typeof TEST_SAMPLES)[number];
+export const SAMPLE_HOLDER = 'Sample Holder';
+export const SAMPLE_PLATE_NORM = 'ABC123XY';
 
 export const TEST_PER_ADMIN_PER_HOUR = 3;
 export const TEST_PER_SITE_PER_DAY = 10;
@@ -117,7 +130,7 @@ export class MailTestService {
     }
   }
 
-  async send(toInput: unknown, actorId: string, device: string) {
+  async send(toInput: unknown, actorId: string, device: string, sample: TestSample = 'TEST') {
     const siteId = await this.site.getId();
     const delivery = mailDelivery(process.env);
     const record = (to: string | null, result: string, emailId?: string) =>
@@ -126,7 +139,7 @@ export class MailTestService {
         action: 'MAIL_TEST_SENT',
         targetType: emailId ? 'email_message' : 'site',
         targetId: emailId ?? siteId,
-        detail: { ...(to ? { to } : {}), result, device },
+        detail: { ...(to ? { to } : {}), result, device, ...(sample === 'REMINDER' ? { sample: 'REMINDER' } : {}) },
       });
 
     const to = typeof toInput === 'string' ? toInput.trim().toLowerCase() : '';
@@ -153,12 +166,19 @@ export class MailTestService {
 
     const row = await this.prisma.emailMessage.create({ data: { siteId, passId: null, kind: 'MAIL_TEST', status: 'SENDING' }, select: { id: true } });
     const setting = await this.prisma.siteSetting.findUnique({ where: { siteId }, select: { displayName: true, receiptOrgName: true } });
-    const message = mailTestMessage({
-      ref: row.id,
-      to,
-      fromAddress: this.mail.fromAddress!,
-      market: setting?.receiptOrgName || setting?.displayName || 'Market parking',
-    });
+    const market = setting?.receiptOrgName || setting?.displayName || 'Market parking';
+    let message: MailMessage;
+    if (sample === 'REMINDER') {
+      // The end date on the database's clock: the Lagos date 5 days from today.
+      const [d] = await this.prisma.$queryRaw<Array<{ end_date: Date }>>`SELECT (lagos_today() + 5) AS end_date`;
+      const contact = await this.prisma.siteSetting.findUnique({ where: { siteId }, select: { receiptContactLine: true } });
+      message = passReminderEmail({
+        ref: row.id, to, fromAddress: this.mail.fromAddress!, market, contactLine: contact?.receiptContactLine ?? null,
+        holderName: SAMPLE_HOLDER, plateNorm: SAMPLE_PLATE_NORM, endDate: d.end_date,
+      });
+    } else {
+      message = mailTestMessage({ ref: row.id, to, fromAddress: this.mail.fromAddress!, market });
+    }
     const answer = await this.mail.send('MAIL_TEST', message);
     if (answer.ok) {
       await this.prisma.emailMessage.update({ where: { id: row.id }, data: { status: 'ACCEPTED', providerMessageId: answer.messageId, attempts: answer.attempts } });

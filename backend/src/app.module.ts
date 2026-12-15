@@ -46,6 +46,7 @@ import { MailTestController } from './mail/mail-test.controller';
 import { PassPayController } from './passes/pass-pay.controller';
 import { MailService } from './mail/mail.service';
 import { ReceiptMailService } from './mail/receipt-mail.service';
+import { ReminderMailService } from './mail/reminder-mail.service';
 import { SendGridEventsController } from './mail/sendgrid-events.controller';
 import { envFileOptions } from './config/test-run';
 
@@ -112,6 +113,7 @@ import { envFileOptions } from './config/test-run';
     MailService,
     MailTestService,
     ReceiptMailService,
+    ReminderMailService,
     // Every endpoint is authenticated and role-checked unless it opts out
     // with @Public(). Enforced here, not in any client.
     { provide: APP_GUARD, useClass: AuthGuard },

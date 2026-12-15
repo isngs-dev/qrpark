@@ -422,6 +422,12 @@ Rules:
   `pass_period_end(start, months)`.
 
 Index: `(id, amount_kobo)` UNIQUE (target of the payment's amount key).
+PASS-4 (0014): `pass_period_id_pass_id_key` `(id, pass_id)` UNIQUE (target of
+the reminder's key: a reminder names a period of its own pass).
+
+`pass_reminder_due(end_date date, at timestamptz)` (0014): true when the Lagos
+date of `at` is from `end_date - 7` to `end_date` (the reminder window; never
+after the end). Called with `now()`, it uses the database clock.
 
 ## pass_pay_link (PASS-2, 0011; PASS-2c, 0013)
 
@@ -451,7 +457,7 @@ Rules:
   (period, site, hash, creator, times, and 0013 `via`) never changes; a used or revoked link
   never changes; the open hint only grows; never deleted.
 
-## email_message (PASS-2, 0011; PASS-2b, 0012; PASS-2c, 0013)
+## email_message (PASS-2, 0011; PASS-2b, 0012; PASS-2c, 0013; PASS-4, 0014)
 
 One email the system sent or tried to send. Never the address, the subject,
 the body or a token (the address is the pass's; a test email's address is in
@@ -464,7 +470,8 @@ its audit row only).
 | pass_id | uuid | yes | (pass_id, site_id) → pass (id, site_id). 0013: NULL exactly for a MAIL_TEST row (`email_message_test_kind_check`) |
 | pass_pay_link_id | uuid | yes | FK → pass_pay_link. `email_message_link_kind_check`: set if and only if `kind` is PASS_LINK |
 | payment_id | uuid | yes | 0012. FK → payment. `email_message_receipt_kind_check`: set if and only if `kind` is PASS_RECEIPT; on insert, a SUCCESS payment of a period of the row's own pass, on its site (`email_message_guard`) |
-| kind | email_kind | no | PASS_LINK, PASS_RECEIPT, 0013 MAIL_TEST (the admin's test email: `email_message_test_bare_check`, no link and no payment) |
+| pass_period_id | uuid | yes | 0014. The period a renewal reminder is for. `email_message_reminder_kind_check`: set if and only if `kind` is PASS_REMINDER. `email_message_pass_period_id_key` UNIQUE: **one reminder per period, ever**. (pass_period_id, pass_id) → pass_period (id, pass_id) (`email_message_pass_period_id_pass_id_fkey`): a period of the row's own pass |
+| kind | email_kind | no | PASS_LINK, PASS_RECEIPT, 0013 MAIL_TEST (the admin's test email: `email_message_test_bare_check`, no link and no payment; 0014: also the "Reminder (sample)" test, with no pass and no period), 0014 PASS_REMINDER (the renewal reminder: a pass and its period, no link, no payment) |
 | status | email_status | no | default SENDING |
 | provider_message_id | text | yes | The mail service's id, when it accepted it |
 | error_category | text | yes | A short category (`timeout`, `refused`, …), never the service's text |
@@ -474,7 +481,12 @@ its audit row only).
 
 Indexes: `(pass_id, created_at)`, `(pass_pay_link_id)`, `(payment_id)`.
 `email_message_guard` (0012): after insert, `site_id`, `pass_id`, `kind`,
-`pass_pay_link_id` and `payment_id` never change.
+`pass_pay_link_id` and `payment_id` never change. 0014: nor `pass_period_id`;
+a reminder is inserted only for a PAID or IMPORTED period (it has an end date)
+of a pass not cancelled, on the row's site; and a PASS_REMINDER row that has
+left SENDING never returns to SENDING (no second send through the same row).
+The reminder job claims each try with a conditional update of `attempts`
+(n → n+1 only while SENDING and still n), so a job run twice sends once.
 
 ## pass_token (PASS-1)
 

@@ -126,7 +126,16 @@ payment receipt by email. The QR is NEVER emailed.
 ### Renewing
 
 1. The system emails every pass user 7 days before the pass ends. Email first;
-   WhatsApp later.
+   WhatsApp later. (PASS-4, 2026-12-15.) Once per period: from 7 days before
+   the last valid day up to that day (Lagos dates, the database's clock), in
+   hourly runs 09:00-18:00 Lagos; if the server was down on the day, the next
+   run in the window sends it, never after the pass has ended. A renewal
+   already paid moves it to the new end date. No amount, no link, no QR: "visit
+   the market office to renew", the plate masked. Never two: a send with no
+   answer from SendGrid is not tried again (the holder may get none; the pass
+   page says so, and the office can phone). No "ended" email. An imported pass
+   with less than 7 days left gets one on the first run. While email is off
+   nothing is recorded, so turning it on catches the passes still in the window.
 2. The admin finds the pass, enters the amount for the new period, takes
    payment the same three ways.
 3. The QR stays the SAME. Nothing is reprinted.
@@ -207,6 +216,10 @@ As built (PASS-3, 2026-12-09):
   checkout; the admin's test email; cancelled passes hidden from the list by
   default (never deleted); the sticker shows "vehicle type · plate" on one
   line.
+- (2026-12-15, PASS-4) The renewal reminder email, as in "Renewing" step 1:
+  at most once per period, no "ended" email, no "send reminder now" button,
+  sandbox uses the period's reminder up; Settings' test email can send it
+  with sample data.
 
 ## Still to be decided
 

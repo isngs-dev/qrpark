@@ -139,6 +139,7 @@ enum EmailKind {
   PASS_LINK
   PASS_RECEIPT // PASS-2b: sent through the "mail" queue, rebuilt from the payment at send time
   MAIL_TEST // PASS-2c: an admin's test email from Settings: no pass, no link, no token
+  PASS_REMINDER // PASS-4: the renewal reminder, 7 days before the pass ends; ONE per period (pass_period_id UNIQUE)
 
   @@map("email_kind")
 }
@@ -539,11 +540,15 @@ model PassPeriod {
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  payments Payment[]     @relation("PassPeriodPayments")
-  payLinks PassPayLink[]
+  payments  Payment[]      @relation("PassPeriodPayments")
+  payLinks  PassPayLink[]
+  /// PASS-4: its renewal reminder (at most one).
+  reminders EmailMessage[]
 
   @@unique([passId, seq])
   @@unique([id, amountKobo])
+  /// PASS-4: the target of email_message's (pass_period_id, pass_id) key.
+  @@unique([id, passId])
   @@map("pass_period")
 }
 
@@ -848,9 +853,9 @@ model PassPayLink {
 // PASS-2: an email we asked the mail service to send. Never the address, the
 // subject or the body: the address is the pass's, the text is built at send.
 model EmailMessage {
-  id     String @id @default(uuid()) @db.Uuid
-  siteId String @map("site_id") @db.Uuid
-  site   Site   @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  id     String  @id @default(uuid()) @db.Uuid
+  siteId String  @map("site_id") @db.Uuid
+  site   Site    @relation(fields: [siteId], references: [id], onDelete: Restrict)
   /// PASS-2c: NULL exactly for a MAIL_TEST (email_message_test_kind_check).
   passId String? @map("pass_id") @db.Uuid
   pass   Pass?   @relation(fields: [passId, siteId], references: [id, siteId], onDelete: Restrict)
@@ -861,6 +866,10 @@ model EmailMessage {
   /// PASS-2b: the receipt's payment (PASS_RECEIPT only).
   paymentId String?  @map("payment_id") @db.Uuid
   payment   Payment? @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  /// PASS-4: the period a reminder is for (PASS_REMINDER only). UNIQUE: one reminder per period, ever.
+  passPeriodId String?     @unique @map("pass_period_id") @db.Uuid
+  passPeriod   PassPeriod? @relation(fields: [passPeriodId, passId], references: [id, passId], onDelete: Restrict)
 
   kind              EmailKind
   status            EmailStatus @default(SENDING)

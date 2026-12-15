@@ -299,6 +299,20 @@ PASS-2 (payment link), PASS-4.
   MAIL_TEST_ALLOW list; a refused address is never echoed or kept. At most 3
   an hour per admin and 10 a day per site (Redis, fail closed). Audited, and
   the answer is said as it is: sent (accepted), refused, or off.
+- **Renewal reminder** (PASS-4, decided 2026-12-15): ONE email per pass
+  period, from 7 days before the pass's last valid day (the latest end date of
+  its paid or imported periods) up to that day, never after it, on the
+  database's Lagos date; hourly runs 09:00-18:00 Lagos. The database allows one
+  reminder row per period (unique key) and never puts a reminder back to
+  sending; a send is claimed before SendGrid is called, and a timeout or no
+  answer is never retried: at most once, possibly none, never two. Not for a
+  cancelled pass, a pass without an email address, or while email is off (no
+  row: caught later in the window); sandbox uses the period's reminder up. It
+  says the end date, the plate masked and "visit the market office to renew":
+  no amount, no link, no QR, no token, no tracking. No "ended" email and no
+  "send reminder now"; the pass page shows sent, not yet (due from) or not
+  sent with the reason. "Reminder (sample)" in Settings' test email sends the
+  same text with sample data, as a test email (no pass touched).
 
 ### Money
 

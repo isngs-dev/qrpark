@@ -918,8 +918,20 @@ and the latest receipt email of the pass:
 ```json
 { "link": { "status": "DELIVERED", "at", "attempts": 1, "error": null, "periodId", "periodSeq": 1 },
   "receipt": { "status": "FAILED", "at", "attempts": 5, "error": "unreachable", "periodId", "periodSeq": 1,
-               "resendable": true } }
+               "resendable": true },
+  "reminder": { "status": null, "at": null, "error": null,
+                "dueFrom": "2026-12-28T00:00:00.000Z", "endDate": "2027-01-04T00:00:00.000Z", "ended": false } }
 ```
+
+PASS-4: `reminder` is the renewal reminder of the pass's latest paid or
+imported period (the one that ends last), or `null` while no period has an
+end date. `status` is `null` when that period has no reminder row (not due
+yet: `dueFrom` is 7 days before `endDate`; or `ended`: the pass ended without
+one, e.g. email was off). Otherwise the row's status as above (`NO_ANSWER`:
+still SENDING 15 minutes after its last change). `error` adds `no-answer`
+(SendGrid did not answer: not tried again), `renewed`, `ended`, `cancelled`,
+`no-address`. `dueFrom` and `endDate` are calendar dates. There is no
+endpoint to send a reminder: the hourly job does it, once per period.
 
 Each is `null` when none was made. `status` as above, plus `NOT_SENT` (email
 off when it was due). A receipt still SENDING 15 minutes after it was made is
@@ -1147,8 +1159,13 @@ minutes), or `null`.
 
 ### `POST /admin/mail/test` → 200
 
-`{ "to" }`. ONE fixed message (subject "Test email from <market>", the
-market's name; no pass, link, token, plate or amount) to that one address,
+`{ "to", "sample"? }`. `sample` (PASS-4): `TEST` (default) or `REMINDER`;
+anything else is **400**. `TEST`: ONE fixed message (subject "Test email
+from <market>", the market's name; no pass, link, token, plate or amount).
+`REMINDER`: the renewal reminder's real text with sample data (the name
+"Sample Holder", the plate `ABC••••Y`, an end date 5 days after today in
+Lagos, on the database clock); no pass is read or touched and no
+PASS_REMINDER row is made. Either goes to that one address,
 through the same transport as pass mail (click and open tracking off).
 In this order:
 
@@ -1165,7 +1182,7 @@ In this order:
    `{ "result": "sent" | "refused", "emailId", "message" }` (`sent`: the
    mail service accepted it; delivery is SendGrid's next event; in sandbox
    mode it is checked, not delivered). Audited `MAIL_TEST_SENT`
-   `{ to, result, device }`.
+   `{ to, result, device }`, plus `sample: "REMINDER"` for the sample.
 
 No address, subject or body is ever written to a log.
 

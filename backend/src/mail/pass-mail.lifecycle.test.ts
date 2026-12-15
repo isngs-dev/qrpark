@@ -544,7 +544,7 @@ test('M14 the database: a receipt names a SUCCESS payment of its own pass; a row
     t.prisma.$executeRawUnsafe(`INSERT INTO email_message (id, site_id, pass_id, payment_id, kind, status, updated_at) VALUES (gen_random_uuid(), $1::uuid, $2::uuid, $3::uuid, $4::email_kind, 'SENDING', now())`, t.siteId, passId, paymentId, kind);
   await assert.rejects(insert(p.passId, q.payment.id), /SUCCESS payment of its own pass/);
   await assert.rejects(insert(p.passId, null), /email_message_receipt_kind_check/);
-  await assert.rejects(t.prisma.$executeRawUnsafe(`UPDATE email_message SET payment_id = $1::uuid WHERE id = $2::uuid`, q.payment.id, p.receipt!.id), /keeps its site, pass, kind, link and payment/);
+  await assert.rejects(t.prisma.$executeRawUnsafe(`UPDATE email_message SET payment_id = $1::uuid WHERE id = $2::uuid`, q.payment.id, p.receipt!.id), /keeps its site, pass, kind, link, payment and period/);
   await t.prisma.emailMessage.update({ where: { id: p.receipt!.id }, data: { attempts: 3 } });
   await assert.rejects(t.prisma.$executeRawUnsafe(`UPDATE email_message SET attempts = 1 WHERE id = $1::uuid`, p.receipt!.id), /attempts never go down/);
   await assert.doesNotReject(insert(p.passId, p.payment.id));

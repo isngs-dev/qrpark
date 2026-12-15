@@ -1,11 +1,13 @@
 import { Body, Controller, Get, Headers, HttpCode, Post } from '@nestjs/common';
-import { IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import { CurrentActor, Roles, type Actor } from '../auth/auth.guard';
 import { DEVICE_ID } from '../device-id';
-import { MailTestService } from './mail-test.service';
+import { MailTestService, TEST_SAMPLES, type TestSample } from './mail-test.service';
 
 class MailTestDto {
   @IsString() @MaxLength(254) to!: string;
+  /** PASS-4: TEST (default) or REMINDER (the reminder text with sample data). */
+  @IsOptional() @IsIn(TEST_SAMPLES) sample?: TestSample;
 }
 
 /** PASS-2c: the admin's test email (Settings). ADMIN only. */
@@ -23,6 +25,6 @@ export class MailTestController {
   @Post('test')
   @HttpCode(200)
   send(@Body() body: MailTestDto, @CurrentActor() actor: Actor, @Headers('x-device-id') device: string | undefined) {
-    return this.tests.send(body.to, actor.id, typeof device === 'string' && DEVICE_ID.test(device) ? device : 'admin-portal');
+    return this.tests.send(body.to, actor.id, typeof device === 'string' && DEVICE_ID.test(device) ? device : 'admin-portal', body.sample ?? 'TEST');
   }
 }

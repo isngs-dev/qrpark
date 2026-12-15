@@ -472,6 +472,27 @@ a ticket. Check the logs for a token with the first 8 characters only, typed
 by hand: `docker compose -f compose.prod.yml logs api | grep -c <8 characters>`
 → 0.
 
+**Renewal reminder (PASS-4).** The api emails each pass holder once, 7 days
+before the pass's last valid day (hourly, 09:00-18:00 Lagos), while
+`MAIL_DELIVERY` is not `off`. No new setting or key. The log has one line per
+run, counts only: `pass-reminders: due=N queued=M`.
+
+**Before the first `up -d api` of the release that brings it (0014)**, and
+before turning email on, see who the first run would email: the count and the
+email DOMAINS only (no name, address or plate). Run it after the migration,
+with the api still stopped:
+
+```bash
+docker compose -f compose.prod.yml exec -T postgres psql -U qrpark -d qrpark -Atc "WITH latest AS (SELECT DISTINCT ON (pp.pass_id) pp.pass_id, pp.end_date FROM pass_period pp JOIN pass p ON p.id = pp.pass_id WHERE pp.status::text IN ('PAID','IMPORTED') AND pp.end_date IS NOT NULL AND p.cancelled_at IS NULL ORDER BY pp.pass_id, pp.end_date DESC, pp.seq DESC), due AS (SELECT lower(split_part(p.email, '@', 2)) AS domain FROM latest l JOIN pass p ON p.id = l.pass_id WHERE l.end_date BETWEEN lagos_today() AND lagos_today() + 7 AND btrim(p.email) <> '') SELECT (SELECT count(*) FROM due) || ' due | ' || coalesce((SELECT string_agg(domain || ' ' || n, ', ' ORDER BY n DESC, domain) FROM (SELECT domain, count(*) n FROM due GROUP BY domain) d), 'no domains')"
+```
+
+It prints e.g. `3 due | gmail.com 2, yahoo.com 1`. **STOP** if a domain is a
+made-up test one (`example.com`, `test.com`, `*.test`, `*.invalid`, a typo):
+those addresses bounce, and bounces count against the SendGrid account we
+share. Fix or cancel those passes first, or keep `MAIL_DELIVERY=off` (nothing
+is recorded while it is off, so the reminders still go once it is on, for
+passes still in their window). Run it again before every switch from `off`.
+
 ## 11. Backups — *not run yet on the server (proved locally)*
 
 ```bash
@@ -619,6 +640,12 @@ sudo, so the backup runs the script directly (the same script the
   receipts archive, §11); check out `<OLD>` and set `QRPARK_TAG`; `up -d api
   portal`; `restore-check.sh <that dump>`. Data written after the dump is lost
   from the live database (it stays in the failed-deploy dump).
+
+**PASS-4 (0014), code-only rollback to eec437d: rehearsed 2026-12-15** on a
+copy holding a PASS_REMINDER row: the old code opens the pass detail (its
+email list picks rows by kind, so it ignores reminders) and sends none.
+After a rollback no reminders go out until the roll forward; the next run
+then catches every pass still in its window.
 
 **PASS-2c (0013), code-only rollback to cefa0eb: rehearsed 2026-12-14** on the
 DEPLOY-2 rehearsal data. The old code reads every PASS-2c row (desk links,

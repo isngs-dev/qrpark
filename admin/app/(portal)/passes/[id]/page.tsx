@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { randomUUID } from 'node:crypto';
 import { lagosTime, naira } from '@/lib/config-types';
 import { getPass } from '@/lib/passes';
-import { EMAIL_STATUS_BAD, EMAIL_STATUS_LABELS, LINK_REVOKE_LABELS, LINK_STATE_LABELS, MAIL_DELIVERY_TEXT, PASS_STATE_LABELS, PASS_STATE_TONES, gatewayLabel, monthsLabel, type EmailInfo, type PassView } from '@/lib/passes-types';
+import { EMAIL_STATUS_BAD, EMAIL_STATUS_LABELS, LINK_REVOKE_LABELS, LINK_STATE_LABELS, MAIL_DELIVERY_TEXT, PASS_STATE_LABELS, PASS_STATE_TONES, gatewayLabel, monthsLabel, reminderLine, type EmailInfo, type PassView } from '@/lib/passes-types';
 import { dayLabel, METHOD_LABELS } from '@/lib/reports-types';
 import { Refused } from '../../report-frame';
 import { Card } from '../../settings/form-bits';
@@ -277,7 +277,9 @@ export default async function PassPage({
 function EmailsPanel({ pass: p }: { pass: PassView }) {
   const emails = p.emails;
   const notice = p.mailDelivery ? MAIL_DELIVERY_TEXT[p.mailDelivery] : null;
-  if (!emails?.link && !emails?.receipt && !notice) return null;
+  // PASS-4: the reminder line shows once a period has an end date.
+  if (!emails?.link && !emails?.receipt && !emails?.reminder && !notice) return null;
+  const reminder = emails?.reminder ? reminderLine(emails.reminder, (iso) => lagosTime(iso).split(',')[0]) : null;
   const row = (title: string, e: EmailInfo | null) => (
     <>
       <dt className="text-ink-soft">{title}</dt>
@@ -306,6 +308,12 @@ function EmailsPanel({ pass: p }: { pass: PassView }) {
       <dl className="mb-3 grid grid-cols-[11rem_1fr] gap-y-1 text-sm" data-testid="emails">
         {row('Payment link email', emails?.link ?? null)}
         {row('Receipt email', receipt)}
+        {reminder ? (
+          <>
+            <dt className="text-ink-soft">Reminder</dt>
+            <dd data-testid="reminder" className={reminder.bad ? 'font-semibold text-bad' : ''}>{reminder.text}</dd>
+          </>
+        ) : null}
       </dl>
       {receipt?.resendable && receipt.periodId && p.mailDelivery !== 'off' ? <ResendReceiptForm passId={p.id} periodId={receipt.periodId} /> : null}
     </Card>

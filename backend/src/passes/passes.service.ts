@@ -20,6 +20,7 @@ import { EMAIL_ANSWER_MINUTES, deskPayAvailability } from './pass-links';
 import { GatewayRegistry } from '../gateways/payment-gateway';
 import { mailDelivery } from '../mail/mail.service';
 import { RECEIPT_ANSWER_MINUTES, RECEIPT_RESENDABLE } from '../mail/receipt-mail.service';
+import { REMINDER_LOST_MINUTES } from '../mail/reminder-mail.service';
 import {
   RECEIPT_MAX_BYTES,
   assertPassAmount,
@@ -431,7 +432,38 @@ export class PassesService {
     const link = shape(rows.find((r) => r.kind === 'PASS_LINK'));
     const receipt = shape(rows.find((r) => r.kind === 'PASS_RECEIPT'));
     const resendable = [...RECEIPT_RESENDABLE, 'NO_ANSWER'] as string[];
-    return { link, receipt: receipt ? { ...receipt, resendable: resendable.includes(receipt.status) } : null };
+    return { link, receipt: receipt ? { ...receipt, resendable: resendable.includes(receipt.status) } : null, reminder: await this.reminder(passId) };
+  }
+
+  /**
+   * PASS-4: the renewal reminder of the pass's LATEST paid or imported period (the one
+   * that ends last), as the pass page shows it: its row (sent, delivered, not sent and
+   * why), or, with no row, from when it is due (7 days before the end) and whether the
+   * pass has already ended. A row still SENDING with no try for REMINDER_LOST_MINUTES is
+   * NO_ANSWER. null: no period has an end date yet (never paid).
+   */
+  private async reminder(passId: string) {
+    const [r] = await this.prisma.$queryRaw<
+      Array<{ end_date: Date; due_from: Date; ended: boolean; status: string | null; at: Date | null; error: string | null; stale: boolean | null }>
+    >`
+      WITH latest AS (
+        SELECT pp.id, pp.end_date FROM pass_period pp
+         WHERE pp.pass_id = ${passId}::uuid AND pp.status::text IN ('PAID', 'IMPORTED') AND pp.end_date IS NOT NULL
+         ORDER BY pp.end_date DESC, pp.seq DESC LIMIT 1
+      )
+      SELECT l.end_date, (l.end_date - 7) AS due_from, (lagos_today() > l.end_date) AS ended,
+             m.status::text AS status, m.updated_at AS at, m.error_category AS error,
+             (m.status::text = 'SENDING' AND m.updated_at < now() - make_interval(mins => ${REMINDER_LOST_MINUTES}::int)) AS stale
+        FROM latest l LEFT JOIN email_message m ON m.pass_period_id = l.id`;
+    if (!r) return null;
+    return {
+      status: r.status === 'SENDING' && r.stale ? 'NO_ANSWER' : r.status,
+      at: r.at,
+      error: r.error,
+      dueFrom: r.due_from,
+      endDate: r.end_date,
+      ended: r.ended,
+    };
   }
 
   /**

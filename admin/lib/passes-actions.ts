@@ -320,7 +320,9 @@ export async function stopCheckout(passId: string, periodId: string, note: strin
 export async function sendTestEmail(_p: ActionState, form: FormData): Promise<ActionState> {
   const to = text(form, 'to');
   if (!to) return { error: 'Type the address to send to.' };
-  const result = await api<{ result: 'sent' | 'refused' | 'off'; message: string }>('/admin/mail/test', { method: 'POST', body: { to } });
+  // PASS-4: TEST (the fixed message) or REMINDER (the reminder text with sample data); the backend checks it.
+  const sample = text(form, 'sample') === 'REMINDER' ? 'REMINDER' : 'TEST';
+  const result = await api<{ result: 'sent' | 'refused' | 'off'; message: string }>('/admin/mail/test', { method: 'POST', body: { to, sample } });
   if (!result.ok) return { error: result.message };
   revalidatePath('/settings/email');
   return result.data.result === 'sent' ? { saved: result.data.message } : { error: result.data.message };
