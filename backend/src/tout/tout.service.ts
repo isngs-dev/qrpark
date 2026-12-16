@@ -4,18 +4,27 @@ import { AuditService, changes } from '../audit/audit.service';
 import { PrismaService } from '../prisma.service';
 import { personLabel } from '../reports/report-rules';
 import { SiteService } from '../site.service';
-import { dayRange, dayRows, ledger, NO_BATCH, sizeError, undoReason, warnError, warning, type DayCash, type DayTotals } from './tout-rules';
+import {
+  addDays, dayDate, dayRange, dayRows, ledger, NO_BATCH, PASS_CASH_REFUSED, sizeError, slotLabel, strips, undoReason, warnError, warning,
+  type DayCash, type DayTotals, type PoolBatch,
+} from './tout-rules';
 
 /**
  * TOUT-1: "Cash (Tout)" (docs/api.md, "Admin: cash (Tout)"). ADMIN only.
  *
- * THE COUNT IS NEVER STORED. A batch's used slots are read from the cash payments themselves:
- * method CASH, status SUCCESS (a cash payment is SUCCESS from the moment it exists and never
- * changes), paid_at (the database clock) in [the batch's started_at, the next batch's started_at),
- * a ticket's, or a pass period's when the batch counts pass cash. Half-open intervals that follow
- * each other: every cash payment falls in exactly one batch, once. No counter, so no increment to
- * lose, double or fail, and nothing of Tout's inside the cash sale: the booth's cash path never
- * reads or writes a table of this module ("Tout never blocks cash", tested).
+ * THE COUNT IS NEVER STORED. It is read from the cash payments themselves. TOUT-3 (owner's
+ * decision 2026-12-16, option A): the slots are ONE pool, used oldest first. A payment is counted
+ * if it is booth cash for a TICKET (method CASH, status SUCCESS, ticket_id not null; pass cash
+ * never, whatever a batch's old include_pass_cash says) with paid_at (the database clock) at or
+ * after the first batch's moment. Counted payments are ranked by (paid_at, payment id): the id is
+ * only a fixed tie-break, never shown. The batches, in order, cover the ranks one after another
+ * (batch 1: 1..size1, batch 2: size1+1..size1+size2, ...): the payment at rank p fills that box. A
+ * rank beyond every batch given is "over" (no box until the next batch). No counter, so no
+ * increment to lose, double or fail, and nothing of Tout's inside the cash sale: the booth's cash
+ * path never reads or writes a table of this module ("Tout never blocks cash", tested).
+ *
+ * A cash payment's paid_at is its transaction's start: two payments can commit in the other order,
+ * so for a few seconds the rank of the newest ticket can still move one place. Older ranks do not.
  *
  * Reads run with a short lock timeout: if the Tout table is locked or broken, this page answers
  * "unavailable"; nothing else waits.
@@ -24,18 +33,24 @@ import { dayRange, dayRows, ledger, NO_BATCH, sizeError, undoReason, warnError, 
  * reference or a token. Audit rows name the batch by its number.
  */
 
-/** The cash payments a batch counts (its rule, its interval), with the batch's number. $1 = site. */
-const BATCHES = `
+/**
+ * TOUT-3, the pool. $1 = site. b: the batches with lo = the sizes of the batches before each one.
+ * c: every counted payment with its rank (pos) and its box (seq, n), or seq and n null when over.
+ */
+const POOL = `
   b AS (
-    SELECT tb.seq, tb.size, tb.include_pass_cash, tb.started_at,
-           lead(tb.started_at) OVER (ORDER BY tb.seq) AS ends_at
+    SELECT tb.seq, tb.size, tb.started_at,
+           (coalesce(sum(tb.size) OVER (ORDER BY tb.seq), 0) - tb.size)::int AS lo
       FROM tout_batch tb WHERE tb.site_id = $1::uuid),
+  q AS (
+    SELECT p.id AS payment_id, p.ticket_id, p.operator_id, p.amount_kobo, p.paid_at,
+           row_number() OVER (ORDER BY p.paid_at, p.id) AS pos
+      FROM payment p
+     WHERE p.site_id = $1::uuid AND p.method = 'CASH' AND p.status = 'SUCCESS' AND p.ticket_id IS NOT NULL
+       AND p.paid_at >= (SELECT min(started_at) FROM b)),
   c AS (
-    SELECT b.seq, p.amount_kobo, p.paid_at
-      FROM b JOIN payment p
-        ON p.site_id = $1::uuid AND p.method = 'CASH' AND p.status = 'SUCCESS'
-       AND p.paid_at >= b.started_at AND (b.ends_at IS NULL OR p.paid_at < b.ends_at)
-       AND (p.ticket_id IS NOT NULL OR (b.include_pass_cash AND p.pass_period_id IS NOT NULL)))`;
+    SELECT q.*, b.seq, (q.pos - b.lo)::int AS n
+      FROM q LEFT JOIN b ON q.pos > b.lo AND q.pos <= b.lo + b.size)`;
 
 const LOCK_TIMEOUT_MS = 2000;
 const UNAVAILABLE = 'The Tout count is unavailable right now. Cash payments are not affected; try again in a moment.';
@@ -46,7 +61,6 @@ const n = (v: unknown) => Number(v ?? 0);
 interface BatchRow {
   seq: number;
   size: number;
-  include_pass_cash: boolean;
   started_at: Date;
   s_name: string | null;
   s_del: Date | null;
@@ -89,16 +103,16 @@ export class ToutService {
   private async settings(tx: Tx, siteId: string) {
     const s = await tx.siteSetting.findUniqueOrThrow({
       where: { siteId },
-      select: { toutBatchSize: true, toutWarnLeft: true, toutIncludePassCash: true },
+      select: { toutBatchSize: true, toutWarnLeft: true },
     });
-    return { batchSize: s.toutBatchSize, warnLeft: s.toutWarnLeft, includePassCash: s.toutIncludePassCash };
+    return { batchSize: s.toutBatchSize, warnLeft: s.toutWarnLeft };
   }
 
   /** Every batch with its count and cash, newest first. */
   private async batchRows(tx: Tx, siteId: string): Promise<BatchRow[]> {
     return tx.$queryRawUnsafe<BatchRow[]>(
-      `WITH ${BATCHES}
-       SELECT tb.seq, tb.size, tb.include_pass_cash, tb.started_at,
+      `WITH ${POOL}
+       SELECT tb.seq, tb.size, tb.started_at,
               su.name AS s_name, su.deleted_at AS s_del,
               tb.handed_over_at, hu.name AS h_name, hu.deleted_at AS h_del, tb.handed_over_count, tb.handed_over_kobo,
               (SELECT count(*) FROM c WHERE c.seq = tb.seq) AS used,
@@ -118,7 +132,8 @@ export class ToutService {
     return {
       seq: r.seq,
       size: r.size,
-      includePassCash: r.include_pass_cash,
+      // TOUT-3: pass cash is never counted, whatever the batch's old include_pass_cash column says.
+      includePassCash: false,
       startedAt: r.started_at,
       startedBy: personLabel(r.s_name, r.s_del),
       used,
@@ -144,7 +159,7 @@ export class ToutService {
       const rows = await this.batchRows(tx, siteId);
       if (rows.length === 0) return { settings, message: NO_BATCH, current: null, balance: null, warning: null };
       const [t] = await tx.$queryRawUnsafe<Array<{ received: bigint; used: bigint }>>(
-        `WITH ${BATCHES} SELECT (SELECT coalesce(sum(size), 0) FROM b) AS received, (SELECT count(*) FROM c) AS used`,
+        `WITH ${POOL} SELECT (SELECT coalesce(sum(size), 0) FROM b) AS received, (SELECT count(*) FROM c) AS used`,
         siteId,
       );
       const received = n(t.received);
@@ -193,7 +208,7 @@ export class ToutService {
   }
 
   /**
-   * GET /admin/tout/days: day-wise cash (TOUT-2). Every Lagos day of the range, with or without a
+   * GET /admin/tout/days: day-wise cash (TOUT-2; unchanged by TOUT-3 but for pass cash, never counted). Every Lagos day of the range, with or without a
    * batch: ticket cash, pass cash and the total, read from the cash payments themselves (the same
    * source and filters as the monthly cash). From the first batch's day on, the Tout columns too
    * (carried over is computed); before it, they are null.
@@ -223,7 +238,7 @@ export class ToutService {
       );
       const dayCash = cash.map<DayCash>((r) => ({ date: r.date, tickets: { count: n(r.t_n), kobo: n(r.t_k) }, passes: { count: n(r.p_n), kobo: n(r.p_k) } }));
       const raw = await tx.$queryRawUnsafe<Array<{ date: string; received: bigint; used: bigint; used_kobo: bigint }>>(
-        `WITH ${BATCHES},
+        `WITH ${POOL},
            first AS (SELECT lagos_date(min(started_at)) AS d FROM b),
            days AS (SELECT gs::date AS d FROM first, generate_series(first.d, greatest(lagos_today(), $2::date, first.d), interval '1 day') gs WHERE first.d IS NOT NULL)
          SELECT days.d::text AS date,
@@ -247,7 +262,7 @@ export class ToutService {
       const year = q.year ?? today.slice(0, 4);
       if (!/^20\d{2}$/.test(year)) throw new BadRequestException('year is a year, YYYY.');
       const rows = await tx.$queryRawUnsafe<Array<{ month: string; t_n: bigint; t_k: bigint; p_n: bigint; p_k: bigint; o_n: bigint; o_k: bigint }>>(
-        `WITH ${BATCHES},
+        `WITH ${POOL},
            m AS (SELECT to_char(make_date($2::int, k, 1), 'YYYY-MM') AS month FROM generate_series(1, 12) k),
            cash AS (SELECT to_char(lagos_date(p.paid_at), 'YYYY-MM') AS month, p.ticket_id IS NOT NULL AS is_ticket, p.amount_kobo
                       FROM payment p
@@ -279,37 +294,129 @@ export class ToutService {
     });
   }
 
+  /**
+   * GET /admin/tout/day?date=YYYY-MM-DD (TOUT-3): one Lagos day, default today. The four numbers
+   * (carried in, received, used with its cash, carries over), one strip of boxes per batch, the
+   * boxes short ("over") at the day's end, and that day's counted cash tickets, each with its box.
+   * Ticket number, vehicle type and booth operator's name only: no plate, id, reference or token.
+   */
+  async day(q: { date?: string }) {
+    return this.read(async (tx, siteId) => {
+      // asOf: the database clock, for "numbers as at" on the printed sheet (the portal never uses its own clock).
+      const [{ today, now }] = await tx.$queryRawUnsafe<Array<{ today: string; now: Date }>>(`SELECT lagos_today()::text AS today, now() AS now`);
+      const d = dayDate(q, today);
+      if ('error' in d) throw new BadRequestException(d.error);
+      const date = d.date;
+      const [{ first }] = await tx.$queryRawUnsafe<Array<{ first: string | null }>>(
+        `SELECT lagos_date(min(started_at))::text AS first FROM tout_batch WHERE site_id = $1::uuid`,
+        siteId,
+      );
+      const base = { date, today: date === today, firstDay: first, asOf: now };
+      const empty = { figures: null, batches: [], over: 0, tickets: [], warning: null };
+      if (first === null) return { ...base, prev: null, next: date < today ? addDays(date, 1) : null, message: NO_BATCH, ...empty };
+      if (date < first) return { ...base, prev: null, next: first, message: `Counting starts on ${first}, the day of the first batch from Tout.`, ...empty };
+      const prev = date > first ? addDays(date, -1) : null;
+      const next = date < today ? addDays(date, 1) : null;
+      // The day's bounds are Lagos midnights; every count below is from the same pool (POOL).
+      const B0 = `($2::date::timestamp AT TIME ZONE 'Africa/Lagos')`;
+      const B1 = `(($2::date + 1)::timestamp AT TIME ZONE 'Africa/Lagos')`;
+      const [f] = await tx.$queryRawUnsafe<Array<{ rb: bigint; ub: bigint; r: bigint; ue: bigint; uk: bigint }>>(
+        `WITH ${POOL}
+         SELECT (SELECT coalesce(sum(size), 0) FROM b WHERE started_at < ${B0}) AS rb,
+                (SELECT count(*) FROM c WHERE paid_at < ${B0}) AS ub,
+                (SELECT coalesce(sum(size), 0) FROM b WHERE started_at >= ${B0} AND started_at < ${B1}) AS r,
+                (SELECT count(*) FROM c WHERE paid_at < ${B1}) AS ue,
+                (SELECT coalesce(sum(amount_kobo), 0) FROM c WHERE paid_at >= ${B0} AND paid_at < ${B1}) AS uk`,
+        siteId,
+        date,
+      );
+      const before = n(f.ub);
+      const byEnd = n(f.ue);
+      const carriedIn = n(f.rb) - before;
+      const received = n(f.r);
+      const used = byEnd - before;
+      const carriesOver = carriedIn + received - used;
+      const pool = await tx.$queryRawUnsafe<Array<{ seq: number; size: number; lo: number; started_at: Date; by_end: boolean; this_day: boolean; s_name: string | null; s_del: Date | null }>>(
+        `WITH ${POOL}
+         SELECT b.seq, b.size, b.lo, b.started_at, b.started_at < ${B1} AS by_end,
+                b.started_at >= ${B0} AND b.started_at < ${B1} AS this_day, u.name AS s_name, u.deleted_at AS s_del
+           FROM b JOIN tout_batch tb ON tb.site_id = $1::uuid AND tb.seq = b.seq JOIN app_user u ON u.id = tb.started_by
+          ORDER BY b.seq`,
+        siteId,
+        date,
+      );
+      const meta = new Map(pool.map((r) => [r.seq, r]));
+      const boxes = strips(pool.map<PoolBatch>((r) => ({ seq: r.seq, size: r.size, lo: r.lo, byDayEnd: r.by_end, receivedThisDay: r.this_day })), before, byEnd);
+      const rows = await tx.$queryRawUnsafe<Array<{ seq: number | null; n: number | null; over_then: boolean; paid_at: Date; ticket_number: string; category_name: string; o_name: string | null; o_del: Date | null; amount_kobo: number }>>(
+        `WITH ${POOL}
+         SELECT c.seq, c.n, (SELECT coalesce(sum(size), 0) FROM b WHERE b.started_at <= c.paid_at) < c.pos AS over_then,
+                c.paid_at, t.ticket_number, t.category_name, u.name AS o_name, u.deleted_at AS o_del, c.amount_kobo
+           FROM c JOIN ticket t ON t.id = c.ticket_id JOIN app_user u ON u.id = c.operator_id
+          WHERE c.paid_at >= ${B0} AND c.paid_at < ${B1}
+          ORDER BY c.pos`,
+        siteId,
+        date,
+      );
+      const warnLeft = (await this.settings(tx, siteId)).warnLeft;
+      return {
+        ...base,
+        prev,
+        next,
+        message: null,
+        figures: { carriedIn, received, used, usedKobo: n(f.uk), carriesOver },
+        batches: boxes.map((x) => {
+          const m = meta.get(x.seq)!;
+          return { ...x, startedAt: m.started_at, startedBy: personLabel(m.s_name, m.s_del) };
+        }),
+        // Boxes short at the day's end: counted tickets with no box among the batches given by then.
+        over: Math.max(0, -carriesOver),
+        tickets: rows.map((r) => ({
+          slot: slotLabel(r.seq, r.n),
+          batch: r.seq,
+          box: r.n,
+          overAtTheTime: r.over_then,
+          at: r.paid_at,
+          ticketNumber: r.ticket_number,
+          vehicle: r.category_name,
+          operator: personLabel(r.o_name, r.o_del),
+          kobo: n(r.amount_kobo),
+        })),
+        warning: date === today ? warning(carriesOver, warnLeft) : null,
+      };
+    });
+  }
+
   /** PATCH /admin/tout/settings: for the NEXT batch only; audited SETTINGS_CHANGED with before and after. */
   async updateSettings(body: { batchSize?: unknown; warnLeft?: unknown; includePassCash?: unknown }, actorId: string) {
+    // TOUT-3: pass cash is never counted. The columns stay (no migration), unused; the setting is refused.
+    if (body.includePassCash !== undefined) throw new BadRequestException(PASS_CASH_REFUSED);
     if (body.batchSize !== undefined && sizeError(body.batchSize)) throw new BadRequestException(sizeError(body.batchSize));
     if (body.warnLeft !== undefined && warnError(body.warnLeft)) throw new BadRequestException(warnError(body.warnLeft));
-    if (body.includePassCash !== undefined && typeof body.includePassCash !== 'boolean') throw new BadRequestException('includePassCash is true or false.');
     const siteId = await this.site.getId();
     return this.prisma.$transaction(async (tx) => {
-      const select = { toutBatchSize: true, toutWarnLeft: true, toutIncludePassCash: true } as const;
+      const select = { toutBatchSize: true, toutWarnLeft: true } as const;
       const before = await tx.siteSetting.findUniqueOrThrow({ where: { siteId }, select });
       const after = await tx.siteSetting.update({
         where: { siteId },
         data: {
           ...(body.batchSize !== undefined ? { toutBatchSize: body.batchSize as number } : {}),
           ...(body.warnLeft !== undefined ? { toutWarnLeft: body.warnLeft as number } : {}),
-          ...(body.includePassCash !== undefined ? { toutIncludePassCash: body.includePassCash as boolean } : {}),
         },
         select,
       });
-      const changed = changes(before, after, ['toutBatchSize', 'toutWarnLeft', 'toutIncludePassCash']);
+      const changed = changes(before, after, ['toutBatchSize', 'toutWarnLeft']);
       if (Object.keys(changed).length > 0) {
         await this.audit.record({ client: tx, actorId, action: 'SETTINGS_CHANGED', targetType: 'site_setting', targetId: siteId, detail: changed });
       }
-      return { batchSize: after.toutBatchSize, warnLeft: after.toutWarnLeft, includePassCash: after.toutIncludePassCash };
+      return { batchSize: after.toutBatchSize, warnLeft: after.toutWarnLeft };
     });
   }
 
   /**
    * POST /admin/tout/batches: Tout gave a new batch. One per idempotency key (a double click records
    * one); batches are recorded one at a time per site (an advisory lock), numbered in order, each
-   * starting after the last (the guard). It copies the pass-cash setting: settings apply from the
-   * next batch, so past days never change.
+   * starting after the last (the guard). include_pass_cash is always written false (TOUT-3: the
+   * column stays, unused).
    */
   async startBatch(body: { size?: unknown; idempotencyKey: string }, actorId: string) {
     const siteId = await this.site.getId();
@@ -325,12 +432,11 @@ export class ToutService {
       if (sizeError(size)) throw new BadRequestException(sizeError(size));
       const [{ seq }] = await tx.$queryRawUnsafe<Array<{ seq: number }>>(
         `INSERT INTO tout_batch (id, site_id, seq, size, include_pass_cash, started_at, started_by, idempotency_key, updated_at)
-         SELECT gen_random_uuid(), $1::uuid, coalesce(max(seq), 0) + 1, $2::int, $3::boolean, clock_timestamp(), $4::uuid, $5, now()
+         SELECT gen_random_uuid(), $1::uuid, coalesce(max(seq), 0) + 1, $2::int, false, clock_timestamp(), $3::uuid, $4, now()
            FROM tout_batch WHERE site_id = $1::uuid
          RETURNING seq`,
         siteId,
         size,
-        s.includePassCash,
         actorId,
         body.idempotencyKey,
       );
@@ -340,7 +446,7 @@ export class ToutService {
         action: 'TOUT_BATCH_STARTED',
         targetType: 'tout_batch',
         targetId: String(seq),
-        detail: { seq, size: size as number, includePassCash: s.includePassCash },
+        detail: { seq, size: size as number },
       });
       return { created: true, seq };
     });
@@ -390,7 +496,7 @@ export class ToutService {
 
   /**
    * POST /admin/tout/batches/:seq/handed-over: "cash handed over to Tout". Stores, in the same
-   * statement, the batch's count and cash at that moment (its own pass-cash rule). Audited.
+   * statement, the batch's filled boxes and their cash at that moment (oldest first, TOUT-3). Audited.
    */
   async markHandedOver(seq: number, actorId: string) {
     const siteId = await this.site.getId();
@@ -398,7 +504,7 @@ export class ToutService {
       const b = await this.lockBatch(tx, siteId, seq);
       if (b.handed_over_at) throw new ConflictException('This batch is already marked handed over.');
       const [snap] = await tx.$queryRawUnsafe<Array<{ count: number; kobo: number }>>(
-        `WITH ${BATCHES},
+        `WITH ${POOL},
            s AS (SELECT count(*)::int AS count, coalesce(sum(amount_kobo), 0)::int AS kobo FROM c WHERE c.seq = $2::int)
          UPDATE tout_batch tb SET handed_over_at = now(), handed_over_by = $3::uuid,
                 handed_over_count = s.count, handed_over_kobo = s.kobo, updated_at = now()

@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { afterLine, balanceLine, cashCell, handedOverLine, historyLine, monthLabel, reasonError, toutCell, usedCell, usedLine, wholeNumber } from '../lib/tout-types.ts';
+import {
+  afterLine, balanceLine, boxes, cashCell, dayHref, handedOverLine, heroLine, historyLine, lagosClock, monthLabel, reasonError, signed, slotCell, sumLine,
+  toutCell, usedCell, usedLine, usedSub, weekdayLabel, wholeNumber,
+} from '../lib/tout-types.ts';
 import { AUDIT_ACTION_LABELS } from '../lib/reports-types.ts';
 
 /** TOUT-1: the "Cash (Tout)" page's words (the backend counts; these only say it) and source checks. */
@@ -104,4 +107,105 @@ test('TP3 the page: sections in order (current batch, record, day-wise, monthly,
     assert.match(tag.slice(0, 400), /description=/, `${titles[i]} has a line under its title`);
   }
   assert.ok(!src.includes('Daily record'), 'the old title is gone');
+});
+
+// ------------------------------------------------------------------ TOUT-3: the day page
+
+test('TP4 the boxes: filled in order (before, this day, free), 1 to size; a strip of 50 with 45 before and 5 this day', () => {
+  const b = boxes({ size: 50, usedBefore: 45, usedThisDay: 5 });
+  const runs = b.map((x) => x.state[0]).join('');
+  console.log(`  ${runs}`);
+  assert.equal(b.length, 50);
+  assert.deepEqual(b.map((x) => x.n), Array.from({ length: 50 }, (_, i) => i + 1));
+  assert.equal(runs, 'b'.repeat(45) + 'd'.repeat(5));
+  assert.equal(boxes({ size: 5, usedBefore: 0, usedThisDay: 2 }).map((x) => x.state).join(','), 'day,day,free,free,free');
+  assert.equal(boxes({ size: 3, usedBefore: 0, usedThisDay: 0 }).every((x) => x.state === 'free'), true);
+});
+
+test('TP5 the words: slot "3·5" / "over" / "over · later 4·1"; the one-line answer; +/−; the date, the clock, the address', () => {
+  const lines = [
+    slotCell({ slot: '3·5', overAtTheTime: false }),
+    slotCell({ slot: null, overAtTheTime: true }),
+    slotCell({ slot: '4·1', overAtTheTime: true }),
+    heroLine({ carriesOver: 45 }, true),
+    heroLine({ carriesOver: 1 }, false),
+    heroLine({ carriesOver: -3 }, true),
+    heroLine({ carriesOver: -3 }, false),
+    signed(50, '+'),
+    signed(12, '−'),
+    signed(0, '+'),
+    sumLine({ carriedIn: 7, received: 50, used: 12 }),
+    usedSub(12, 850_000),
+    usedSub(1, 50_000),
+    weekdayLabel('2026-12-15'),
+    weekdayLabel('2026-02-30'),
+    lagosClock('2026-12-15T12:42:00Z'),
+    lagosClock('2026-12-15T23:05:00Z'),
+    dayHref('2026-12-15'),
+    dayHref('../x'),
+  ];
+  for (const l of lines) console.log(`  ${l}`);
+  assert.deepEqual(lines, [
+    '3·5',
+    'over',
+    'over · later 4·1',
+    '45 slots left · carries to tomorrow (so far)',
+    '1 slot carried over to the next day',
+    '3 slots over · more cash tickets than slots from Tout (so far)',
+    '3 slots over at the end of the day · more cash tickets than slots from Tout',
+    '+ 50',
+    '− 12',
+    '0',
+    '7 + 50 − 12',
+    '12 cash tickets · ₦8,500.00',
+    '1 cash ticket · ₦500.00',
+    'Tue 15 Dec 2026',
+    '2026-02-30',
+    '13:42',
+    '00:05',
+    '/tout/day/2026-12-15',
+    '/tout',
+  ]);
+});
+
+test('TP6 the day page: arrows, the four numbers, strips, tickets (no plate, id, reference or token), the today note, the print sheet with signature lines', () => {
+  const src = readFileSync(new URL('../app/(portal)/tout/day/[date]/page.tsx', import.meta.url), 'utf8');
+  for (const must of [
+    "api<ToutDaySheet>(`/admin/tout/day?date=${date}`)",
+    "<DayArrow to={d.prev} dir=\"prev\" />",
+    "<DayArrow to={d.next} dir=\"next\" />",
+    'label="Carried in"',
+    'label="Received"',
+    "label={d.today ? 'Used today' : 'Used'}",
+    "label={d.today ? 'Carries to tomorrow' : 'Carried over'}",
+    'heroLine(f, d.today)',
+    'd.batches.map((s) =>',
+    'd.today ? MOVING_NOTE',
+    'tout-sheet hidden print:block',
+    'Office: name, signature, date',
+    'Tout: name, signature, date',
+    '<PrintButton />',
+    'md:hidden',
+  ]) assert.ok(src.includes(must), must);
+  for (const never of [/\.plate\b/, /\.id\b/, /\.reference\b/, /\.token\b/, /new Date\(\)/]) assert.doesNotMatch(src, never);
+  assert.ok(src.includes('lagosTime(d.asOf)'), 'the sheet\'s time is the backend\'s');
+  const shown = [...src.matchAll(/\bt\.(\w+)/g)].map((m) => m[1]);
+  console.log(`  ticket fields drawn: ${[...new Set(shown)].sort().join(', ')}`);
+  assert.deepEqual([...new Set(shown)].sort(), ['at', 'kobo', 'operator', 'overAtTheTime', 'slot', 'ticketNumber', 'vehicle']);
+  const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
+  assert.match(css, /body:has\(\.tout-sheet\) \.tout-sheet thead \{\s*display: table-header-group;/);
+});
+
+test('TP7 the main page keeps its sections; each day-wise row opens its day; no "include pass cash" anywhere; the first batch says counting starts now', () => {
+  const page = readFileSync(new URL('../app/(portal)/tout/page.tsx', import.meta.url), 'utf8');
+  const forms = readFileSync(new URL('../app/(portal)/tout/tout-forms.tsx', import.meta.url), 'utf8');
+  const actions = readFileSync(new URL('../lib/tout-actions.ts', import.meta.url), 'utf8');
+  assert.match(page, /<Link href=\{dayHref\(d\.date\)\}/);
+  // Forms and actions: no pass-cash setting at all. The page keeps its existing "pass cash not included" labels
+  // (the backend now always answers false) but never passes the setting to a form.
+  for (const [name, src] of [['forms', forms], ['actions', actions]]) assert.doesNotMatch(src, /includePassCash|Include pass cash/i, name);
+  assert.doesNotMatch(page, /settings\.includePassCash|Include pass cash/i);
+  assert.match(forms, /if \(first && !window\.confirm\(`Record the first batch from Tout\? \$\{FIRST_BATCH_CONFIRM\}`\)\) e\.preventDefault\(\);/);
+  assert.match(page, /first=\{o\.current === null\}/);
+  console.log('  day link, no pass-cash setting, first-batch confirm: present');
 });

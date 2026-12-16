@@ -12,7 +12,8 @@ import { cashAt } from '../test-support/tout';
 
 /**
  * TOUT-1: "Cash (Tout)" (.evidence/TOUT-1-plan.md, approved 2026-12-15 with the owner's answers
- * and additions A-C). Real Postgres and Redis. Each test names the plan rule it proves (T1 ...);
+ * and additions A-C). TOUT-3 (owner's decision 2026-12-16): the slots are one pool, used oldest
+ * first, and pass cash is never counted; T1, T1c, T1b, T2, T7, T13 and T11 assert that rule now. Real Postgres and Redis. Each test names the plan rule it proves (T1 ...);
  * the fail-when-removed runs are in .evidence/TOUT-1.txt. Tests run in order on one site: the
  * empty state first, then batches.
  */
@@ -66,7 +67,7 @@ test('T14 (C) before the first batch: the page and every GET answer cleanly, "No
     assert.equal(res.body.message, 'No batch recorded yet');
   }
   const o = await admin('GET', '/admin/tout');
-  assert.deepEqual(o.body.settings, { batchSize: 50, warnLeft: 10, includePassCash: false });
+  assert.deepEqual(o.body.settings, { batchSize: 50, warnLeft: 10 });
   assert.equal(o.body.current, null);
   assert.equal(o.body.warning, null);
   // TOUT-2: the day-wise cash is shown before the first batch: 31 days, every Tout field null.
@@ -83,9 +84,9 @@ test('T14 (C) before the first batch: the page and every GET answer cleanly, "No
 
 // ------------------------------------------------------------------ T10: ADMIN only
 
-test('T10 only an ADMIN: entry, booth and exit operators get 403 on all 9 routes; no token: 401', async () => {
+test('T10 only an ADMIN: entry, booth and exit operators get 403 on all 10 routes; no token: 401', async () => {
   const routes: Array<[string, string, unknown?]> = [
-    ['GET', '/admin/tout'], ['GET', '/admin/tout/days'], ['GET', '/admin/tout/months'], ['GET', '/admin/tout/batches'],
+    ['GET', '/admin/tout'], ['GET', '/admin/tout/days'], ['GET', '/admin/tout/day'], ['GET', '/admin/tout/months'], ['GET', '/admin/tout/batches'],
     ['PATCH', '/admin/tout/settings', { warnLeft: 5 }], ['POST', '/admin/tout/batches', { idempotencyKey: newKey() }],
     ['PATCH', '/admin/tout/batches/1', { size: 40 }], ['POST', '/admin/tout/batches/1/handed-over'],
     ['POST', '/admin/tout/batches/1/handed-over/undo', { reason: 'mistake' }],
@@ -105,20 +106,23 @@ test('T10 only an ADMIN: entry, booth and exit operators get 403 on all 9 routes
 
 // ------------------------------------------------------------------ T1: exact under concurrency
 
-// Each cash payment in exactly one batch: the half-open intervals follow each other with no gap
-// and no overlap. Checks the site's cash payments from the first batch on.
-async function twiceNone() {
-  const [{ twice, none }] = await t.prisma.$queryRawUnsafe<Array<{ twice: bigint; none: bigint }>>(
-    `WITH b AS (SELECT seq, started_at, lead(started_at) OVER (ORDER BY seq) AS ends_at FROM tout_batch WHERE site_id = $1::uuid),
-          p AS (SELECT id, paid_at FROM payment WHERE site_id = $1::uuid AND method = 'CASH' AND status = 'SUCCESS' AND paid_at >= (SELECT min(started_at) FROM b)),
-          m AS (SELECT p.id, (SELECT count(*) FROM b WHERE p.paid_at >= b.started_at AND (b.ends_at IS NULL OR p.paid_at < b.ends_at)) AS k FROM p)
-     SELECT count(*) FILTER (WHERE k > 1) AS twice, count(*) FILTER (WHERE k = 0) AS none FROM m`,
+// TOUT-3: each counted cash payment in exactly one box. The counted payments (ticket cash from the
+// first batch's moment), checked independently of the service: their number equals the boxes the
+// batches show filled plus the payments shown over; no batch holds more than its size.
+async function poolCheck() {
+  const [{ k }] = await t.prisma.$queryRawUnsafe<Array<{ k: bigint }>>(
+    `SELECT count(*) AS k FROM payment WHERE site_id = $1::uuid AND method = 'CASH' AND status = 'SUCCESS' AND ticket_id IS NOT NULL
+        AND paid_at >= (SELECT min(started_at) FROM tout_batch WHERE site_id = $1::uuid)`,
     t.siteId,
   );
-  return { twice: Number(twice), none: Number(none) };
+  const bs = (await admin('GET', '/admin/tout/batches')).body.batches as Array<{ size: number; used: number }>;
+  const o = (await admin('GET', '/admin/tout')).body;
+  const filled = bs.reduce((x, y) => x + y.used, 0);
+  const over = Math.max(0, -o.balance.left);
+  return { counted: Number(k), filled, over, inBoxesOrOver: filled + over, overfull: bs.filter((x) => x.used > x.size).length };
 }
 
-test('T1 deterministic split: batch A, 25 cash payments (two booths), batch B, 25 more: A used 25, B used 25, each payment once', async () => {
+test('T1 deterministic, oldest first: batch A (50), 25 cash payments (two booths), batch B (50), 25 more: A holds all 50, B none, each payment in one box', async () => {
   const booth2 = await addBoothOperator(t, `booth.two.${randomBytes(3).toString('hex')}`);
   const before = await t.prisma.payment.count({ where: { siteId: t.siteId, method: 'CASH' } });
   const a = await startBatch(50);
@@ -134,25 +138,25 @@ test('T1 deterministic split: batch A, 25 cash payments (two booths), batch B, 2
   const made = (await t.prisma.payment.count({ where: { siteId: t.siteId, method: 'CASH' } })) - before;
   const A = await batch(a.body.seq);
   const B = await batch(b.body.seq);
-  const tn = await twiceNone();
-  console.log(`  cash payments made: ${made}; batch ${A.seq} (A) used ${A.used}, batch ${B.seq} (B) used ${B.used}; total ${A.used + B.used}; in two batches ${tn.twice}, in none ${tn.none}`);
+  const pc = await poolCheck();
+  console.log(`  cash payments made: ${made}; batch ${A.seq} (A) filled ${A.used} of ${A.size}, batch ${B.seq} (B) filled ${B.used}; pool: ${JSON.stringify(pc)}`);
   assert.equal(made, 50);
-  assert.equal(A.used, 25);
-  assert.equal(B.used, 25);
-  assert.equal(A.used + B.used, 50);
-  assert.deepEqual(tn, { twice: 0, none: 0 });
+  assert.equal(A.used, 50, 'the older batch fills first, also with payments taken after B was recorded');
+  assert.equal(B.used, 0);
+  assert.equal(pc.counted, pc.inBoxesOrOver);
+  assert.equal(pc.overfull, 0);
 });
 
-test('T1c concurrent: a batch recorded while cash payments from two booths are in flight; both sides get payments; each payment once', async () => {
+test('T1c concurrent: a batch recorded while cash payments from two booths are in flight; every payment in exactly one box, oldest first', async () => {
   const booth2 = await addBoothOperator(t, `booth.three.${randomBytes(3).toString('hex')}`);
   const before = await t.prisma.payment.count({ where: { siteId: t.siteId, method: 'CASH' } });
   const prev = (await admin('GET', '/admin/tout')).body.current;
   const prevUsed = prev.used as number;
+  const pc0 = await poolCheck();
   const tickets = await Promise.all(Array.from({ length: 50 }, () => makeTicket(t)));
   const pay = (i: number) => cash(i % 2 === 0 ? t.users.booth : booth2, tickets[i].id);
-  // Wave 1: 25 payments at once. When 5 of them have answered (so at least 5 are paid before the
-  // batch starts), the batch is recorded while the rest of wave 1 and wave 2 (20) are in flight.
-  // Wave 3 (5) starts after the batch has answered (so at least 5 are paid after it starts).
+  // Wave 1: 25 payments at once. When 5 of them have answered, the batch is recorded while the rest
+  // of wave 1 and wave 2 (20) are in flight. Wave 3 (5) starts after the batch has answered.
   let answered = 0;
   let fiveDone!: () => void;
   const five = new Promise<void>((resolve) => { fiveDone = resolve; });
@@ -168,33 +172,35 @@ test('T1c concurrent: a batch recorded while cash payments from two booths are i
   const made = (await t.prisma.payment.count({ where: { siteId: t.siteId, method: 'CASH' } })) - before;
   const old = await batch(prev.seq);
   const cur = await batch(nbRes.body.seq);
-  const inOld = (old.used as number) - prevUsed;
-  const tn = await twiceNone();
-  console.log(`  cash payments made: ${made}; batch ${old.seq} took ${inOld}, batch ${cur.seq} (recorded midway) took ${cur.used}; total ${inOld + cur.used}; in two batches ${tn.twice}, in none ${tn.none}`);
+  const pc = await poolCheck();
+  console.log(`  cash payments made: ${made}; batch ${old.seq} filled ${prevUsed} -> ${old.used} of ${old.size}, batch ${cur.seq} (recorded midway) filled ${cur.used}; pool before ${JSON.stringify(pc0)}, after ${JSON.stringify(pc)}`);
   assert.equal(made, 50);
-  assert.ok(inOld >= 5, `the batch before got ${inOld}`);
-  assert.ok(cur.used >= 5, `the new batch got ${cur.used}`);
-  assert.equal(inOld + cur.used, 50);
-  assert.deepEqual(tn, { twice: 0, none: 0 });
+  assert.equal(pc.counted - pc0.counted, 50);
+  assert.equal(old.used, 50, 'the older batch had 50 free boxes: all 50 payments fill it, whatever their order around the new batch');
+  assert.equal(cur.used, 0);
+  assert.equal(pc.counted, pc.inBoxesOrOver);
+  assert.equal(pc.overfull, 0);
 });
 
-test('T1b a payment at exactly a batch start belongs to the new batch only (half-open intervals)', async () => {
+test('T1b a payment at exactly a batch\'s start is counted (from the moment, half-open); the full batches stay full, each payment in one box', async () => {
   const [{ s }] = await t.prisma.$queryRawUnsafe<Array<{ s: string }>>(`SELECT started_at::text AS s FROM tout_batch WHERE site_id = $1::uuid AND seq = 2`, t.siteId);
+  const used = (await admin('GET', '/admin/tout')).body.balance.used as number;
+  await cashAt(t, s);
+  const used2 = (await admin('GET', '/admin/tout')).body.balance.used as number;
   const one = (await batch(1)).used;
   const two = (await batch(2)).used;
-  await cashAt(t, s);
-  const one2 = (await batch(1)).used;
-  const two2 = (await batch(2)).used;
-  console.log(`  paid_at = batch 2's start: batch 1 ${one} -> ${one2}, batch 2 ${two} -> ${two2}`);
-  assert.equal(one2, one);
-  assert.equal(two2, two + 1);
+  const pc = await poolCheck();
+  console.log(`  paid_at = batch 2's start: slots used ${used} -> ${used2}; batch 1 ${one}/50, batch 2 ${two}/50; pool ${JSON.stringify(pc)}`);
+  assert.equal(used2, used + 1);
+  assert.deepEqual([one, two], [50, 50]);
+  assert.equal(pc.counted, pc.inBoxesOrOver);
 });
 
 // ------------------------------------------------------------------ T2: only cash SUCCESS counts
 
 test('T2 card payments in every status (PENDING, FAILED, ABANDONED, DUPLICATE, SUCCESS) are never counted', async () => {
-  const seq = (await admin('GET', '/admin/tout')).body.current.seq as number;
-  const before = (await batch(seq)).used;
+  const used = async () => (await admin('GET', '/admin/tout')).body.balance.used as number;
+  const before = await used();
   const insert = async (ticketId: string, fee: number, status: string, ticketPaid: boolean) => {
     await t.prisma.$executeRawUnsafe(
       `INSERT INTO payment (id, site_id, ticket_id, method, reference, idempotency_key, operator_id, gate_id, device_ref, amount_kobo, status, paid_at, paystack_event, provider, updated_at)
@@ -211,8 +217,8 @@ test('T2 card payments in every status (PENDING, FAILED, ABANDONED, DUPLICATE, S
   }
   const paid = await makeTicket(t, { paid: 'CASH' }); // one cash: counts 1
   await insert(paid.id, paid.feeKobo, 'DUPLICATE', true);
-  const afterCount = (await batch(seq)).used;
-  console.log(`  batch ${seq} used ${before} -> ${afterCount} (one cash payment among 5 card payments)`);
+  const afterCount = await used();
+  console.log(`  slots used ${before} -> ${afterCount} (one cash payment among 5 card payments)`);
   assert.equal(afterCount, before + 1);
 });
 
@@ -257,34 +263,42 @@ test('T5b the warning level: 10 left by default, editable; it is a banner only',
 
 // ------------------------------------------------------------------ T7: pass cash
 
-test('T7 pass cash: off by default; the setting applies from the next batch; it never changes a pass, period or payment', async () => {
-  const cur = (await admin('GET', '/admin/tout')).body.current;
-  assert.equal(cur.includePassCash, false);
-  const p1 = await paidPass(t, 'Tout Pass One');
-  const afterP1 = (await batch(cur.seq)).used;
-  assert.equal(afterP1, cur.used, 'pass cash is not counted in a batch that does not include it');
+test('T7 pass cash is never counted (TOUT-3): the setting is refused; not even a batch with the old column set counts it; pass rows untouched', async () => {
+  const o = (await admin('GET', '/admin/tout')).body;
+  assert.equal(o.current.includePassCash, false);
+  assert.equal('includePassCash' in o.settings, false);
   const snapshot = async () =>
     t.prisma.$queryRawUnsafe<Array<{ j: string }>>(
       `SELECT (SELECT json_agg(row_to_json(x) ORDER BY x.id)::text FROM pass x WHERE site_id = $1::uuid) ||
-              (SELECT json_agg(row_to_json(y) ORDER BY y.id)::text FROM pass_period y WHERE site_id = $1::uuid) ||
-              (SELECT json_agg(row_to_json(z) ORDER BY z.id)::text FROM payment z WHERE site_id = $1::uuid) AS j`,
+              (SELECT json_agg(row_to_json(y) ORDER BY y.id)::text FROM pass_period y WHERE site_id = $1::uuid) AS j`,
       t.siteId,
     );
+  const refused = [];
+  for (const v of [true, false]) {
+    const r = await admin('PATCH', '/admin/tout/settings', { includePassCash: v, warnLeft: 10 });
+    refused.push(`${v}: ${r.status} "${r.body.message}"`);
+    assert.equal(r.status, 400);
+  }
   const rowsBefore = await snapshot();
-  assert.equal((await admin('PATCH', '/admin/tout/settings', { includePassCash: true })).status, 200);
-  const rowsAfter = await snapshot();
-  assert.equal(rowsAfter[0].j, rowsBefore[0].j, 'pass, period and payment rows are byte-identical');
-  // Applies from the next batch only: the current batch still does not count pass cash.
+  const used0 = o.balance.used as number;
+  await paidPass(t, 'Tout Pass One');
+  // The newest batch with the old column set by SQL (as a TOUT-1 batch could have it): still not counted.
+  await t.prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = replica`);
+    await tx.$executeRawUnsafe(`UPDATE tout_batch SET include_pass_cash = true WHERE site_id = $1::uuid AND seq = $2::int`, t.siteId, o.current.seq);
+  });
   await paidPass(t, 'Tout Pass Two');
-  assert.equal((await batch(cur.seq)).used, cur.used);
-  const next = (await startBatch()).body;
-  assert.equal(next.includePassCash, true);
-  await paidPass(t, 'Tout Pass Three');
-  const counted = (await batch(next.seq)).used;
-  console.log(`  batch ${cur.seq} (pass cash off) used ${cur.used} after 2 pass cash payments; batch ${next.seq} (on) used ${counted} after 1; rows byte-identical: ${rowsAfter[0].j === rowsBefore[0].j}`);
-  assert.equal(counted, 1);
-  void p1;
-  assert.equal((await admin('PATCH', '/admin/tout/settings', { includePassCash: false })).status, 200);
+  const o2 = (await admin('GET', '/admin/tout')).body;
+  const rowsAfter = await snapshot();
+  console.log(`  includePassCash ${refused.join('; ')}; slots used ${used0} -> ${o2.balance.used} after 2 pass cash payments (one in a batch with include_pass_cash = true)`);
+  assert.equal(o2.balance.used, used0);
+  assert.equal(o2.current.includePassCash, false);
+  assert.notEqual(rowsAfter[0].j, rowsBefore[0].j, 'two passes were added');
+  assert.equal((await t.prisma.toutBatch.count({ where: { siteId: t.siteId, includePassCash: true } })), 1);
+  await t.prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = replica`);
+    await tx.$executeRawUnsafe(`UPDATE tout_batch SET include_pass_cash = false WHERE site_id = $1::uuid`, t.siteId);
+  });
 });
 
 // ------------------------------------------------------------------ T9: the guard
@@ -326,9 +340,18 @@ test('T9 the guard: number, start, starter, pass-cash rule and key never change;
 
 // ------------------------------------------------------------------ A: the handed-over snapshot
 
-test('T13 (A) handed over: the snapshot at that moment; a later payment is "taken after"; the snapshot never changes while the mark stands', async () => {
-  const cur = (await admin('GET', '/admin/tout')).body.current;
-  const seq = cur.seq as number;
+test('T13 (A) handed over: the snapshot (its filled boxes) at that moment; a later payment is "taken after"; the snapshot never changes while the mark stands', async () => {
+  // The batch filling now (oldest first): the oldest batch with a free box. 5 free at least, or a new batch.
+  const filling = async () => {
+    const bs = ((await admin('GET', '/admin/tout/batches')).body.batches as Array<{ seq: number; left: number }>).slice().reverse();
+    return bs.find((b) => b.left > 0) ?? null;
+  };
+  let f = await filling();
+  if (f === null || (await admin('GET', '/admin/tout')).body.balance.left < 5) {
+    await startBatch(50);
+    f = await filling();
+  }
+  const seq = f!.seq;
   for (let i = 0; i < 2; i++) assert.equal((await cash(t.users.booth, (await makeTicket(t)).id)).status, 201);
   const at = await batch(seq);
   const mark = await admin('POST', `/admin/tout/batches/${seq}/handed-over`);
@@ -356,7 +379,8 @@ test('T13 (A) handed over: the snapshot at that moment; a later payment is "take
 });
 
 test('T13b undo needs a reason (TOUT_HANDED_OVER_UNDONE); the mark can be set again; the history shows both', async () => {
-  const seq = (await admin('GET', '/admin/tout')).body.current.seq as number;
+  // The batch T13 marked.
+  const seq = ((await admin('GET', '/admin/tout/batches')).body.batches as Array<{ seq: number; handedOver: unknown }>).find((b) => b.handedOver)!.seq;
   assert.equal((await admin('POST', `/admin/tout/batches/${seq}/handed-over/undo`, {})).status, 400);
   assert.equal((await admin('POST', `/admin/tout/batches/${seq}/handed-over/undo`, { reason: '  ' })).status, 400);
   const undo = await admin('POST', `/admin/tout/batches/${seq}/handed-over/undo`, { reason: 'Marked the wrong batch' });
@@ -393,14 +417,15 @@ test('T11 every change is audited with the admin: settings, batch, size, mark, u
   assert.equal(undone.reason, 'Marked the wrong batch');
   assert.equal(typeof undone.count, 'number');
   const s = rows.filter((r) => r.action === 'SETTINGS_CHANGED').map((r) => Object.keys(r.detail as object).join('+'));
-  assert.ok(s.includes('toutIncludePassCash') && s.includes('toutWarnLeft'), s.join(','));
+  assert.ok(s.includes('toutWarnLeft'), s.join(','));
+  assert.ok(!s.some((x) => x.includes('toutIncludePassCash')), 'TOUT-3: the pass-cash setting is never changed');
 });
 
 // ------------------------------------------------------------------ T12: no id, token or reference
 
 test('T12 no id, token or payment reference in any Tout answer or in the Tout log lines', async () => {
   const answers: string[] = [];
-  for (const path of ['/admin/tout', '/admin/tout/batches', '/admin/tout/days', '/admin/tout/months']) answers.push(JSON.stringify((await admin('GET', path)).body));
+  for (const path of ['/admin/tout', '/admin/tout/batches', '/admin/tout/days', '/admin/tout/day', '/admin/tout/months']) answers.push(JSON.stringify((await admin('GET', path)).body));
   answers.push(JSON.stringify((await startBatch()).body));
   const all = answers.join('\n');
   const tokens = await t.prisma.ticket.findMany({ where: { siteId: t.siteId }, select: { token: true } });

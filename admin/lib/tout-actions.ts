@@ -3,7 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { api } from './api';
 import type { ActionState } from './config-actions';
-import { reasonError, wholeNumber } from './tout-types';
+import { FIRST_BATCH_CONFIRM, reasonError, wholeNumber } from './tout-types';
 
 /**
  * TOUT-1: the "Cash (Tout)" writes, Server Actions (POST). Every one is ADMIN at the backend and
@@ -27,7 +27,7 @@ export async function recordBatch(_p: ActionState, form: FormData): Promise<Acti
   if (!KEY.test(idempotencyKey)) return { error: 'Reload the page and try again.' };
   const result = await api<{ seq: number }>('/admin/tout/batches', { method: 'POST', body: { size, idempotencyKey } });
   if (!result.ok) return { error: result.message };
-  return done(`Batch ${result.data.seq} recorded: ${size} slots.`);
+  return done(`Batch ${result.data.seq} recorded: ${size} slots.${result.data.seq === 1 ? ` ${FIRST_BATCH_CONFIRM}` : ''}`);
 }
 
 export async function correctSize(_p: ActionState, form: FormData): Promise<ActionState> {
@@ -60,14 +60,13 @@ export async function undoHandedOver(_p: ActionState, form: FormData): Promise<A
   return done(`Batch ${seq}: the handed-over mark is undone. It stays in the history with your reason.`);
 }
 
-/** The settings for the NEXT batch: cap, warning level, include pass cash. */
+/** The settings: the cap for the NEXT batch and the warning level. No pass-cash setting (TOUT-3). */
 export async function saveToutSettings(_p: ActionState, form: FormData): Promise<ActionState> {
   const batchSize = wholeNumber(text(form, 'batchSize'), 1, 1000);
   const warnLeft = wholeNumber(text(form, 'warnLeft'), 0, 1000);
   if (batchSize === null) return { error: 'The cap is a whole number from 1 to 1000.' };
   if (warnLeft === null) return { error: 'The warning level is a whole number from 0 to 1000.' };
-  const includePassCash = form.get('includePassCash') === 'on';
-  const result = await api('/admin/tout/settings', { method: 'PATCH', body: { batchSize, warnLeft, includePassCash } });
+  const result = await api('/admin/tout/settings', { method: 'PATCH', body: { batchSize, warnLeft } });
   if (!result.ok) return { error: result.message };
-  return done('Saved. The cap and "include pass cash" apply from the next batch; the warning level applies now.');
+  return done('Saved. The cap applies from the next batch; the warning level applies now.');
 }

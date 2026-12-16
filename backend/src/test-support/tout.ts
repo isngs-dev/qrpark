@@ -9,19 +9,19 @@ import { paidPass } from './passes';
  * A booth cash payment written by SQL with a chosen paid_at (the API only ever uses the database
  * clock). Its ticket is issued a minute before, so the day boundaries can be tested at fixed instants.
  */
-export async function cashAt(t: TestApp, paidAt: string) {
+export async function cashAt(t: TestApp, paidAt: string, operatorId?: string) {
   const tk = await makeTicket(t, { issuedAt: new Date(new Date(paidAt).getTime() - 60_000).toISOString() });
   const [{ id }] = await t.prisma.$queryRawUnsafe<Array<{ id: string }>>(
     `INSERT INTO payment (id, site_id, ticket_id, method, reference, idempotency_key, operator_id, gate_id, device_ref, amount_kobo, status, paid_at, updated_at)
      VALUES (gen_random_uuid(), $1::uuid, $2::uuid, 'CASH', $3, $4, $5::uuid, $6::uuid, 'test-booth-device', $7::int, 'SUCCESS', $8::timestamptz, now())
      RETURNING id::text`,
-    t.siteId, tk.id, `QRP_${randomBytes(12).toString('hex')}`, randomUUID(), t.users.booth.id, t.boothGateId, tk.feeKobo, paidAt,
+    t.siteId, tk.id, `QRP_${randomBytes(12).toString('hex')}`, randomUUID(), operatorId ?? t.users.booth.id, t.boothGateId, tk.feeKobo, paidAt,
   );
   await t.prisma.$executeRawUnsafe(
     `UPDATE ticket SET payment_status = 'PAID', paid_payment_id = $2::uuid, paid_at = $3::timestamptz WHERE id = $1::uuid`,
     tk.id, id, paidAt,
   );
-  return tk;
+  return { ...tk, paymentId: id };
 }
 
 /** A batch recorded by SQL at a chosen instant (the API starts a batch on the database clock). */

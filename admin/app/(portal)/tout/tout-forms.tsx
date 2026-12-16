@@ -3,17 +3,28 @@
 import { useActionState } from 'react';
 import type { ActionState } from '@/lib/config-actions';
 import { correctSize, markHandedOver, recordBatch, saveToutSettings, undoHandedOver } from '@/lib/tout-actions';
-import { MAX_REASON } from '@/lib/tout-types';
+import { FIRST_BATCH_CONFIRM, MAX_REASON } from '@/lib/tout-types';
 import { Feedback, SubmitButton } from '../settings/form-bits';
 
 /** TOUT-1 forms. Each posts once; the backend audits it. None of them can stop or change a cash payment. */
 
 const input = 'mt-1 block w-full rounded-md border border-line px-3 py-2 text-sm';
 
-export function RecordBatchForm({ size, idempotencyKey }: { size: number; idempotencyKey: string }) {
+/**
+ * TOUT-3: the first batch starts the counting at its moment: the form says so and asks first
+ * (owner's answer 3, 2026-12-16). Later batches record at once, as before.
+ */
+export function RecordBatchForm({ size, idempotencyKey, first = false }: { size: number; idempotencyKey: string; first?: boolean }) {
   const [state, action] = useActionState<ActionState, FormData>(recordBatch, {});
   return (
-    <form action={action} className="flex flex-wrap items-end gap-3">
+    <form
+      action={action}
+      onSubmit={(e) => {
+        if (first && !window.confirm(`Record the first batch from Tout? ${FIRST_BATCH_CONFIRM}`)) e.preventDefault();
+      }}
+      className="flex flex-wrap items-end gap-3"
+    >
+      {first ? <p className="basis-full text-xs font-medium text-ink">{FIRST_BATCH_CONFIRM}</p> : null}
       <input type="hidden" name="idempotencyKey" value={idempotencyKey} />
       <label className="text-xs font-medium text-ink-soft">
         Slots in this batch
@@ -66,7 +77,8 @@ export function UndoHandedOverForm({ seq }: { seq: number }) {
   );
 }
 
-export function ToutSettingsForm({ batchSize, warnLeft, includePassCash }: { batchSize: number; warnLeft: number; includePassCash: boolean }) {
+/** TOUT-3: no pass-cash setting (pass cash is never counted for Tout). */
+export function ToutSettingsForm({ batchSize, warnLeft }: { batchSize: number; warnLeft: number }) {
   const [state, action] = useActionState<ActionState, FormData>(saveToutSettings, {});
   return (
     <form action={action} className="flex flex-col gap-3">
@@ -80,10 +92,6 @@ export function ToutSettingsForm({ batchSize, warnLeft, includePassCash }: { bat
           <input name="warnLeft" defaultValue={warnLeft} inputMode="numeric" className={`${input} w-28`} />
         </label>
       </div>
-      <label className="flex items-center gap-2 text-sm text-ink">
-        <input type="checkbox" name="includePassCash" defaultChecked={includePassCash} />
-        Include pass cash (confirmed by an admin in the portal) in the next batch
-      </label>
       <div><SubmitButton pendingLabel="Saving…">Save settings</SubmitButton></div>
       <Feedback state={state} />
     </form>

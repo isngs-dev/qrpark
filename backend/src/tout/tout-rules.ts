@@ -14,6 +14,8 @@ export const TOUT_MAX_REASON = 300;
 export const TOUT_MAX_DAYS = 92;
 export const TOUT_DEFAULT_DAYS = 31;
 export const NO_BATCH = 'No batch recorded yet';
+/** TOUT-3: pass cash is never counted for Tout; the old setting is refused. */
+export const PASS_CASH_REFUSED = 'Pass cash is never counted for Tout: this setting no longer exists.';
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -145,4 +147,62 @@ export function warning(left: number, warnLeft: number): ToutWarning {
   }
   if (left <= warnLeft) return { level: 'low', text: `Ask Tout for a new batch: ${left} left.` };
   return null;
+}
+
+// ------------------------------------------------------------------ TOUT-3: the day page
+
+/** TOUT-3: the day page's date: YYYY-MM-DD, a real date, not after [today] (Lagos); default today. */
+export function dayDate(q: { date?: string }, today: string): { date: string } | { error: string } {
+  if (q.date === undefined) return { date: today };
+  if (!isDate(q.date)) return { error: 'date is a date, YYYY-MM-DD.' };
+  if (q.date > today) return { error: 'date is not after today.' };
+  return { date: q.date };
+}
+
+/** A batch as the day page needs it: its place in the pool (lo = the sizes of the batches before it). */
+export interface PoolBatch {
+  seq: number;
+  size: number;
+  lo: number;
+  /** Started before the day's end (Lagos). */
+  byDayEnd: boolean;
+  /** Started on this day (Lagos). */
+  receivedThisDay: boolean;
+}
+
+export interface Strip {
+  seq: number;
+  size: number;
+  receivedThisDay: boolean;
+  /** Boxes filled before the day began. */
+  usedBefore: number;
+  /** Boxes filled on the day. */
+  usedThisDay: number;
+  /** Boxes still empty at the day's end (today: now). */
+  free: number;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/**
+ * TOUT-3: one strip of boxes per batch for a day. The slots are ONE pool, used oldest first: the
+ * counted cash ticket at position p (by paid_at, then payment id) fills box p of the pool, so a
+ * batch's boxes fill in order. [before] = positions taken before the day began, [byEnd] = before
+ * its end. Shown: the batches given by the day's end that had a free box when the day began, or
+ * were given that day. Computed, never stored.
+ */
+export function strips(batches: PoolBatch[], before: number, byEnd: number): Strip[] {
+  return batches
+    .filter((b) => b.byDayEnd)
+    .map((b) => {
+      const usedBefore = clamp(before - b.lo, 0, b.size);
+      const upToEnd = clamp(byEnd - b.lo, 0, b.size);
+      return { seq: b.seq, size: b.size, receivedThisDay: b.receivedThisDay, usedBefore, usedThisDay: upToEnd - usedBefore, free: b.size - upToEnd };
+    })
+    .filter((s) => s.usedBefore < s.size || s.receivedThisDay);
+}
+
+/** "3·5": batch 3, box 5. Null for a ticket with no box (more cash tickets than slots given). */
+export function slotLabel(seq: number | null, n: number | null): string | null {
+  return seq === null || n === null ? null : `${seq}·${n}`;
 }

@@ -343,18 +343,28 @@ PASS-2 (payment link), PASS-4.
 - **Cash cannot be verified by the system.** The controls are the record of
   every confirmation and the admin Finance page, where recorded cash is
   compared with the physical cash.
-- **Cash (Tout)** (TOUT-1, decided 2026-12-15): Tout gives the market batches
-  of cash "slots" (cap default 50, editable); one booth cash payment uses one.
-  We only count, and **Tout never blocks cash**: the count is read from the
-  cash payments themselves (CASH, SUCCESS, `paid_at` in the batch's half-open
-  interval), never stored or incremented; the cash path never reads a Tout
-  table; the warning (10 left by default) is a banner on the admin page only.
-  Counting starts at the first batch; a running balance (unused carries
-  forward, over-use negative); carried over is computed. The cap and "include
-  pass cash" (off by default) apply from the next batch. "Cash handed over to
-  Tout" is a mark per batch with a snapshot (count and kobo at that moment);
-  an undo needs a reason. ADMIN only; every change audited. Day-wise cash
-  is always shown (TOUT-2); the Tout columns start at the first batch.
+- **Cash (Tout)** (TOUT-1, decided 2026-12-15; TOUT-3, owner's decision
+  2026-12-16): Tout gives the market batches of cash "slots" (cap default 50,
+  editable); one booth cash ticket uses one. We only count, and **Tout never
+  blocks cash**: the count is read from the cash payments themselves, never
+  stored or incremented; the cash path never reads a Tout table; the warning
+  (10 left by default) is a banner on the admin pages only. **Counted** = booth
+  cash for a TICKET (CASH, SUCCESS, `ticket_id` not null) from the first
+  batch's moment onward; pass cash is never counted (no setting; the
+  `include_pass_cash` columns stay, unused). **One pool, used oldest first**:
+  counted tickets are ranked by `paid_at`, then payment id, and each takes the
+  oldest free slot (batch 1's boxes, then batch 2's, ...); beyond every batch
+  given it is "over" until the next batch. Derived, never stored. A running
+  balance (unused carries forward, over-use negative); carried over is
+  computed. The cap applies from the next batch. "Cash handed over to Tout" is
+  a mark per batch with a snapshot (its filled boxes and their kobo at that
+  moment); an undo needs a reason. ADMIN only; every change audited. Day-wise
+  cash is always shown (TOUT-2); the Tout columns start at the first batch.
+  Each day opens a day page (TOUT-3): the four numbers, the boxes, that day's
+  cash tickets (slot, time, ticket number, vehicle, booth operator, amount; no
+  plate, reference, token or id) and a printed sheet. A payment is timed when
+  its transaction starts, so the newest ticket's slot can move one place for
+  a few seconds; earlier days never change.
 - **Card:** the ticket becomes PAID only when the payment's own gateway
   confirms. A pass payment uses the server's gateway too (PASS-2c) and is
   settled only by that gateway's verify answer, never by a webhook body.

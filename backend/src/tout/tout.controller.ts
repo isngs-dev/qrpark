@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { IsBoolean, IsInt, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { Allow, IsInt, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { CurrentActor, Roles, type Actor } from '../auth/auth.guard';
 import { TOUT_MAX_REASON } from './tout-rules';
 import { ToutService } from './tout.service';
@@ -12,6 +12,10 @@ class DaysQuery {
   @IsOptional() @IsString() @MaxLength(10) to?: string;
 }
 
+class DayQuery {
+  @IsOptional() @IsString() @MaxLength(10) date?: string;
+}
+
 class MonthsQuery {
   @IsOptional() @IsString() @MaxLength(4) year?: string;
 }
@@ -19,7 +23,8 @@ class MonthsQuery {
 class SettingsDto {
   @IsOptional() @IsInt({ message: 'batchSize is a whole number' }) batchSize?: number;
   @IsOptional() @IsInt({ message: 'warnLeft is a whole number' }) warnLeft?: number;
-  @IsOptional() @IsBoolean({ message: 'includePassCash is true or false' }) includePassCash?: boolean;
+  /** TOUT-3: refused by the service with a message (pass cash is never counted); kept here so the message is ours. */
+  @Allow() includePassCash?: unknown;
 }
 
 class StartBatchDto {
@@ -49,6 +54,12 @@ export class ToutController {
   @Get('days')
   days(@Query() q: DaysQuery) {
     return this.tout.days(q);
+  }
+
+  @Roles('ADMIN')
+  @Get('day')
+  day(@Query() q: DayQuery) {
+    return this.tout.day(q);
   }
 
   @Roles('ADMIN')

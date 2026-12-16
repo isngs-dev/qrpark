@@ -366,3 +366,36 @@ textarea::placeholder {
     margin: 8mm;
   }
 }
+
+/**
+ * TOUT-3: printing a Cash (Tout) day sheet. On a page holding one, the printed page shows the
+ * sheet alone on A4 (the shell and the screen view are hidden), black on white, the table header
+ * repeated on every page. Every other page prints as before.
+ */
+@media print {
+  html:has(.tout-sheet),
+  body:has(.tout-sheet) {
+    background: #fff !important;
+  }
+  body:has(.tout-sheet) * {
+    visibility: hidden !important;
+  }
+  body:has(.tout-sheet) .tout-sheet,
+  body:has(.tout-sheet) .tout-sheet * {
+    visibility: visible !important;
+    color: #000 !important;
+  }
+  body:has(.tout-sheet) .tout-sheet {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    background: #fff;
+  }
+  body:has(.tout-sheet) .tout-sheet thead {
+    display: table-header-group;
+  }
+  body:has(.tout-sheet) .tout-sheet tr {
+    break-inside: avoid;
+  }
+}

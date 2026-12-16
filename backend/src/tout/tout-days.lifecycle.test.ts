@@ -57,7 +57,8 @@ test('T8 a batch in the middle of a day, and carried over computed every day (ne
   }
   const b = (await as(t, t.users.admin.id, 'GET', '/admin/tout/batches')).body.batches;
   console.log(`  ${d.length} days checked; batch 1 used ${b[1].used}, batch 2 used ${b[0].used}; the database has no column for a count or a balance`);
-  assert.deepEqual(b.map((x: { seq: number; used: number }) => [x.seq, x.used]), [[2, 3], [1, 2]]);
+  // TOUT-3: oldest first: all 5 counted payments fill batch 1's boxes; batch 2 (given 1 Jan) has none.
+  assert.deepEqual(b.map((x: { seq: number; used: number }) => [x.seq, x.used]), [[2, 0], [1, 5]]);
   const cols = await t.prisma.$queryRawUnsafe<Array<{ column_name: string }>>(`SELECT column_name FROM information_schema.columns WHERE table_name = 'tout_batch' ORDER BY ordinal_position`);
   assert.ok(!cols.some((c) => /used|balance|carried|count$/.test(c.column_name) && c.column_name !== 'handed_over_count'), cols.map((c) => c.column_name).join(','));
 });

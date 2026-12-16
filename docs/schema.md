@@ -90,7 +90,7 @@ One row per site. Edited in the Admin Portal; every change audited
 | pass_min_amount_kobo | integer | yes | 0009, PASS-1. The lowest amount an admin may type for a pass period; NULL = off (the default). `site_setting_pass_min_amount_kobo_check`: > 0 when set |
 | tout_batch_size | integer | no | 0015, TOUT-1. default 50. `site_setting_tout_batch_size_check`: 1–1000. The cap offered for Tout's NEXT batch (each batch keeps its own size) |
 | tout_warn_left | integer | no | 0015. default 10. `site_setting_tout_warn_left_check`: 0–1000. The Tout page warns when the running balance is this many slots or fewer. A banner on the admin page only: it never stops a payment |
-| tout_include_pass_cash | boolean | no | 0015. default false. Whether the NEXT Tout batch counts pass cash (confirmed by an admin in the portal) as well as booth cash. Copied onto the batch; changes no pass, period or payment |
+| tout_include_pass_cash | boolean | no | 0015. default false. **Unused since TOUT-3** (pass cash is never counted for Tout; the API refuses the setting). Kept, no migration |
 | updated_at | timestamptz | no | |
 
 There is no validity setting: a ticket is valid on its day of issue
@@ -557,11 +557,13 @@ Rules:
 ## tout_batch (TOUT-1, 0015)
 
 One row per batch of cash "slots" Tout gives the market; one booth cash payment
-uses one slot. **The count is never stored**: a batch's used slots are read from
-the cash payments themselves (`method = 'CASH'`, `status = 'SUCCESS'`, `paid_at`
-in `[started_at, the next batch's started_at)`; a ticket's, or a pass period's
-when `include_pass_cash`). The half-open intervals follow each other, so every
-cash payment falls in exactly one batch, once. Nothing on the cash payment path
+uses one slot. **The count is never stored**: it is read from the cash payments
+themselves. TOUT-3 (2026-12-16): the slots are one pool, used oldest first. The
+counted payments (`method = 'CASH'`, `status = 'SUCCESS'`, `ticket_id` not null,
+`paid_at` ≥ the first batch's `started_at`; pass cash never) are ranked by
+`(paid_at, id)`; the batches in `seq` order cover the ranks one after another
+(each `size` boxes), so a batch's used slots are the ranks in its range and
+every counted payment is in exactly one box, or "over" beyond the last batch. Nothing on the cash payment path
 reads or writes this table: a cap, a warning or a lock here never stops, delays
 or refuses a payment (tested). Counting starts at the first batch. The running
 balance (unused slots carry forward, over-use is negative) and the daily
@@ -573,7 +575,7 @@ balance (unused slots carry forward, over-use is negative) and the daily
 | site_id | uuid | no | FK → site |
 | seq | integer | no | 1, 2, 3 … per site: UNIQUE `tout_batch_site_id_seq_key` `(site_id, seq)`; `tout_batch_seq_check` ≥ 1 |
 | size | integer | no | `tout_batch_size_check`: 1–1000. From the setting when recorded; only the latest batch's can be corrected (audited) |
-| include_pass_cash | boolean | no | Copied from the setting when recorded; never changes (settings apply from the next batch, so past days never change) |
+| include_pass_cash | boolean | no | Never changes (the guard). **Unused since TOUT-3**: written false; pass cash is never counted whatever it says |
 | started_at | timestamptz | no | The database clock (`clock_timestamp()` after the per-site lock); after the site's latest batch |
 | started_by | uuid | no | FK → app_user, an ADMIN of the site |
 | idempotency_key | text | no | UNIQUE (`tout_batch_idempotency_key_key`); `tout_batch_idempotency_key_check` 1–100 characters. A double click records one batch |

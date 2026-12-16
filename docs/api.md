@@ -116,6 +116,7 @@ is added without being listed there.
 | `GET /admin/tout` | | yes | | | |
 | `GET /admin/tout/batches` | | yes | | | |
 | `GET /admin/tout/days` | | yes | | | |
+| `GET /admin/tout/day` | | yes | | | |
 | `GET /admin/tout/months` | | yes | | | |
 | `PATCH /admin/tout/settings` | | yes | | | |
 | `POST /admin/tout/batches` | | yes | | | |
@@ -1510,23 +1511,38 @@ then says "do not let in on this screen", the exit screen "do not let out".
 
 ---
 
-## Admin: cash (Tout) (TOUT-1, ADMIN only)
+## Admin: cash (Tout) (TOUT-1, TOUT-3, ADMIN only)
 
-Tout gives the market batches of cash "slots"; one booth cash payment uses one
+Tout gives the market batches of cash "slots"; one booth cash ticket uses one
 slot. These routes only **count**: the backend reads the cash payments
 themselves (`method` CASH, `status` SUCCESS, by `paid_at` on the database
-clock, each in exactly one batch). Nothing on the booth, entry, exit, ticket,
+clock).
+
+**TOUT-3 (owner's decision 2026-12-16, option A): one pool, used oldest
+first.** A payment is *counted* if it is booth cash for a **ticket** (CASH,
+SUCCESS, `ticket_id` not null; pass cash never) with `paid_at` at or after the
+first batch's moment. Counted payments are ranked by `(paid_at, payment id)`
+(the id is a fixed tie-break, never shown). The batches, in order, cover the
+ranks one after another (batch 1: ranks 1…size₁, batch 2: size₁+1…size₁+size₂,
+…): the payment at rank p fills that **box**, shown `seq·n` ("3·5"). A rank
+beyond every batch given is **over** (no box until the next batch gives one).
+So a batch's boxes fill in order and a batch is full before the next one
+starts. Derived on every read, never stored, no counter.
+
+A cash payment's `paid_at` is its transaction's start, so two payments can be
+saved in the other order: for a few seconds the box of the newest ticket can
+still move one place. Earlier boxes and earlier days do not change. Nothing on the booth, entry, exit, ticket,
 payment or scan routes changed, and none of them reads a Tout table: a full
 batch, the warning or a lock on the Tout table never stops, delays or refuses a
 cash payment. Every route is ADMIN only (an operator gets 403). Answers name a
 batch by its number (`seq`) and carry no id, token or payment reference.
 Amounts are integer kobo. Dates are Lagos dates (`lagos_date`, database clock).
 
-Counting starts at the first batch recorded; cash taken before it is not
+Counting starts at the first batch's moment; cash taken before it is not
 counted. The **running balance** = slots received − slots used since the first
 batch: unused slots carry forward, and over-use shows as a negative balance.
-The cap and "include pass cash" are copied onto each batch when it is recorded,
-so a change applies from the next batch and past days never change.
+The cap applies from the next batch. There is no pass-cash setting (TOUT-3): the
+`include_pass_cash` columns stay in the database, unused.
 
 The reads run with a 2-second lock timeout. If the Tout table is locked or
 cannot be read, a read answers **503** "The Tout count is unavailable right now.
@@ -1537,7 +1553,7 @@ every read answers 200 with `"message": "No batch recorded yet"`.
 
 ```json
 {
-  "settings": { "batchSize": 50, "warnLeft": 10, "includePassCash": false },
+  "settings": { "batchSize": 50, "warnLeft": 10 },
   "message": null,
   "current": {
     "seq": 3, "size": 50, "includePassCash": false,
@@ -1550,7 +1566,9 @@ every read answers 200 with `"message": "No batch recorded yet"`.
 }
 ```
 
-- `current`: the latest batch; `left` = `size − used` (negative: over).
+- `current`: the latest batch. `used` and `kobo`: its **filled boxes** and
+  their cash (oldest first, so `used` ≤ `size`); `left` = `size − used`.
+  `includePassCash` is always false (TOUT-3: pass cash is never counted).
 - `warning`: from the running balance: `low` when `balance.left ≤ warnLeft`;
   `used-up` at 0 or below ("Slots used up: N over. Ask Tout for a new batch.
   Cash is still taken."); otherwise null. A banner on this page only.
@@ -1558,8 +1576,8 @@ every read answers 200 with `"message": "No batch recorded yet"`.
   `message` is "No batch recorded yet".
 - `handedOver` (also in the batches list): null, or
   `{ "at", "by", "count", "kobo", "after": { "count", "kobo" } }`: the snapshot
-  stored when the mark was set, and what the batch took after it
-  (its count and cash now minus the snapshot).
+  stored when the mark was set (its filled boxes and their cash), and what the
+  batch took after it (its filled boxes and cash now minus the snapshot).
 
 ### `GET /admin/tout/batches` → 200
 
@@ -1593,9 +1611,8 @@ monthly cash, whatever the batches; `total` = tickets + passes.
 The Tout fields are **null on every day before the first batch's Lagos day**
 (and on every day while there is no batch): the page shows "—". From that day
 on: `received`: the sizes of the batches started that day. `used` and
-`usedKobo`: cash payments counted for Tout that day, each under its own
-batch's rule (cash before the first batch, and pass cash in a batch that does
-not include it, are in `total` but not in `used`). **`carriedOver = carriedIn +
+`usedKobo`: the counted cash tickets that day (cash before the first batch, and
+pass cash, are in `total` but never in `used`). **`carriedOver = carriedIn +
 received − used`**, and `carriedIn` is the day before's `carriedOver` (0 on the
 first batch's day): computed, never typed or stored.
 
@@ -1611,16 +1628,60 @@ The 12 Lagos months of `year` (default: this year; 400 if not `20YY`):
   "months": [ { "month": "2026-12", "tickets": { "count": 812, "kobo": 40600000 }, "passes": { "count": 3, "kobo": 4500000 }, "tout": { "count": 812, "kobo": 40600000 } } ] }
 ```
 
-`tickets` and `passes`: all cash of the month. `tout`: what the batches counted
-(ticket cash, plus pass cash in batches that include it).
+`tickets` and `passes`: all cash of the month. `tout`: the counted cash
+tickets (from the first batch's moment; never pass cash).
+
+### `GET /admin/tout/day?date=YYYY-MM-DD` → 200 (TOUT-3)
+
+One Lagos day of slots: the day page. `date` defaults to today (Lagos); 400 for
+a date that is not a real `YYYY-MM-DD` or is after today.
+
+```json
+{ "date": "2026-12-15", "today": true, "firstDay": "2026-12-14", "asOf": "2026-12-15T17:40:12.000Z",
+  "prev": "2026-12-14", "next": null, "message": null,
+  "figures": { "carriedIn": 7, "received": 50, "used": 12, "usedKobo": 850000, "carriesOver": 45 },
+  "batches": [
+    { "seq": 2, "size": 50, "receivedThisDay": false, "usedBefore": 43, "usedThisDay": 7, "free": 0, "startedAt": "…", "startedBy": "Ada Admin" },
+    { "seq": 3, "size": 50, "receivedThisDay": true, "usedBefore": 0, "usedThisDay": 5, "free": 45, "startedAt": "…", "startedBy": "Ada Admin" } ],
+  "over": 0,
+  "tickets": [
+    { "slot": "2·44", "batch": 2, "box": 44, "overAtTheTime": false, "at": "…", "ticketNumber": "ZZ4K-8MNA",
+      "vehicle": "Car", "operator": "Musa Ade", "kobo": 50000 } ],
+  "warning": null }
+```
+
+- `figures`: `carriedIn` = slots given before the day − counted tickets before
+  it; `received` = sizes of the batches started that day; `used`, `usedKobo` =
+  the day's counted tickets; `carriesOver = carriedIn + received − used`
+  (computed). The same numbers as that day's row of `/days`.
+- `batches`: one strip per batch given by the day's end that had a free box
+  when the day began, or was given that day, oldest first: its boxes filled
+  before the day, on it, and free at its end (today: now).
+- `over`: boxes short at the day's end (counted tickets with no box among the
+  batches given by then) = `max(0, −carriesOver)`.
+- `tickets`: the day's counted cash tickets in box order (oldest first): `slot`
+  (null when over), `overAtTheTime` (no box when it was taken; a later batch may
+  have given it one since: shown "over · later 4·1"), Lagos time `at`, the
+  ticket number (not a credential), the vehicle type (the ticket's category
+  snapshot), the booth operator's name, the amount. **No plate, payment
+  reference, token or id.**
+- `asOf`: the database clock at the answer (the printed sheet's "numbers as
+  at"). `prev` / `next`: the day before (null on `firstDay`) and after (null
+  on today).
+- No batch: `message` "No batch recorded yet", `firstDay`, `figures` null,
+  empty lists. A day before `firstDay`: `message` "Counting starts on
+  <firstDay>, the day of the first batch from Tout.", `figures` null.
+- `warning`: today only, as `GET /admin/tout`.
+- Read-only; 503 "unavailable" as the other reads.
 
 ### `PATCH /admin/tout/settings` → 200
 
-`{ "batchSize"?: 1–1000, "warnLeft"?: 0–1000, "includePassCash"?: boolean }`.
-Answers the three settings. The cap and `includePassCash` apply from the next
-batch; `warnLeft` applies now. Audited `SETTINGS_CHANGED` (target
-`site_setting`) with `toutBatchSize`, `toutWarnLeft`, `toutIncludePassCash`
-before and after. 400 for a value out of range.
+`{ "batchSize"?: 1–1000, "warnLeft"?: 0–1000 }`. Answers the two settings.
+The cap applies from the next batch; `warnLeft` applies now. Audited
+`SETTINGS_CHANGED` (target `site_setting`) with `toutBatchSize`, `toutWarnLeft`
+before and after. 400 for a value out of range. TOUT-3: `includePassCash`, with
+any value, is refused 400 "Pass cash is never counted for Tout: this setting no
+longer exists." (nothing is changed).
 
 ### `POST /admin/tout/batches` → 201 (new) or 200 (repeat of the same key)
 
@@ -1628,8 +1689,9 @@ before and after. 400 for a value out of range.
 gave a new batch (`size` defaults to the cap setting). Started on the database
 clock, numbered in order, one at a time per site. Answers the batch (as in the
 list). A repeat of the same key answers the same batch with 200: a double click
-records one batch. Audited `TOUT_BATCH_STARTED` (`seq`, `size`,
-`includePassCash`).
+records one batch. Audited `TOUT_BATCH_STARTED` (`seq`, `size`). The
+portal asks before the **first** batch: "Cash tickets from now on use these
+slots; earlier cash is not counted."
 
 ### `PATCH /admin/tout/batches/:seq` → 200
 
@@ -1640,8 +1702,8 @@ latest batch's size can be corrected." for an older one; 404 for none). Audited
 ### `POST /admin/tout/batches/:seq/handed-over` → 200
 
 "Cash handed over to Tout" for the batch. Stores, in the same statement, the
-batch's count and cash at that moment (under its own pass-cash rule) with the
-admin and the time. 409 if it is already marked (a double click marks once).
+batch's filled boxes and their cash at that moment (oldest first, TOUT-3) with
+the admin and the time. 409 if it is already marked (a double click marks once).
 Audited `TOUT_HANDED_OVER` (`seq`, `count`, `kobo`). Answers the batch.
 
 ### `POST /admin/tout/batches/:seq/handed-over/undo` → 200
@@ -1897,7 +1959,7 @@ Query: `from`, `to`, `page`, `pageSize`, `action` (an audit action, else 400),
 | `CATEGORY_CREATED` | code, name, priceKobo |
 | `CATEGORY_UPDATED` | code, name, isActive |
 | `CATEGORY_PRICE_CHANGED` | code, priceKobo |
-| `SETTINGS_CHANGED` | displayName, paymentWindowMinutes, transferWindowMinutes (TRANSFER-1; shown since PASS-1), receiptOrgName, receiptContactLine, passMinAmountKobo (PASS-1), toutBatchSize, toutWarnLeft, toutIncludePassCash (TOUT-1) |
+| `SETTINGS_CHANGED` | displayName, paymentWindowMinutes, transferWindowMinutes (TRANSFER-1; shown since PASS-1), receiptOrgName, receiptContactLine, passMinAmountKobo (PASS-1), toutBatchSize, toutWarnLeft (TOUT-1; toutIncludePassCash only in rows before TOUT-3) |
 | `GATE_CREATED` | code, name, direction |
 | `GATE_UPDATED` | code, name, isActive |
 | `USER_CREATED` | username, role, gateCode |

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import Link from 'next/link';
 import { api } from '@/lib/api';
 import { dayLabel } from '@/lib/reports-types';
 import { lagosTime, naira } from '@/lib/config-types';
 import {
-  afterLine, balanceLine, cashCell, handedOverLine, historyLine, monthLabel, toutCell, usedCell, usedLine,
+  afterLine, balanceLine, cashCell, dayHref, handedOverLine, historyLine, monthLabel, toutCell, usedCell, usedLine,
   type ToutBatch, type ToutDay, type ToutMonth, type ToutOverview,
 } from '@/lib/tout-types';
 import { Refused } from '../report-frame';
@@ -63,14 +64,14 @@ export default async function ToutPage() {
           )}
         </Card>
         <Card title="Record a new batch" description="When Tout gives a new batch of slots. Unused slots of earlier batches carry forward.">
-          <div className="mt-3"><RecordBatchForm size={o.settings.batchSize} idempotencyKey={key} /></div>
+          <div className="mt-3"><RecordBatchForm size={o.settings.batchSize} idempotencyKey={key} first={o.current === null} /></div>
         </Card>
       </div>
 
       <Block
         title="Day-wise cash"
         aside="Carried over = carried in + received − used"
-        description="All cash taken each day (Lagos dates, last 31 days, newest first). The Tout columns start on the day of the first batch."
+        description="All cash taken each day (Lagos dates, last 31 days, newest first). The Tout columns start on the day of the first batch. Open a day to see its slots and cash tickets."
       >
         {!days.ok ? (
           <Refused message={days.message} />
@@ -85,7 +86,11 @@ export default async function ToutPage() {
             <tbody>
               {[...days.data.days].reverse().map((d) => (
                 <Tr key={d.date}>
-                  <Td>{dayLabel(d.date)}</Td>
+                  <Td>
+                    <Link href={dayHref(d.date)} className="font-medium text-accent underline-offset-2 hover:underline" aria-label={`Open the day sheet of ${dayLabel(d.date)}`}>
+                      {dayLabel(d.date)} <span aria-hidden="true">›</span>
+                    </Link>
+                  </Td>
                   <Td variant="amount">{cashCell(d.tickets)}</Td>
                   <Td variant="amount">{cashCell(d.passes)}</Td>
                   <Td variant="amount">{cashCell(d.total)}</Td>
@@ -176,9 +181,9 @@ export default async function ToutPage() {
         )}
       </Block>
 
-      <Card title="Settings" description="The cap and “include pass cash” apply from the next batch: past days never change. The warning level applies now.">
+      <Card title="Settings" description="The cap applies from the next batch: past days never change. The warning level applies now. Pass cash is never counted for Tout.">
         <div className="mt-3">
-          <ToutSettingsForm batchSize={o.settings.batchSize} warnLeft={o.settings.warnLeft} includePassCash={o.settings.includePassCash} />
+          <ToutSettingsForm batchSize={o.settings.batchSize} warnLeft={o.settings.warnLeft} />
         </div>
       </Card>
     </>

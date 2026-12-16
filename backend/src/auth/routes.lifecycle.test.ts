@@ -89,6 +89,7 @@ const ROUTES: Record<string, Access> = {
   'GET /admin/tout': ADMIN,
   'GET /admin/tout/batches': ADMIN,
   'GET /admin/tout/days': ADMIN,
+  'GET /admin/tout/day': ADMIN,
   'GET /admin/tout/months': ADMIN,
   'PATCH /admin/tout/settings': ADMIN,
   'POST /admin/tout/batches': ADMIN,
