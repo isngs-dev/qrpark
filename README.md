@@ -129,4 +129,4 @@ Nothing secret is ever committed: no keys, passwords or tokens. `.env` is
 ignored by git; `.env.example` lists the variables with empty values.
 Paystack test keys only, until go-live is approved: put your `sk_test_` key
 in `backend/.env` as `PAYSTACK_SECRET_KEY` yourself. The backend refuses to
-start with a live key, and the tests never use the real one.
+start with any other key (live or restricted), and the tests never use the real one.

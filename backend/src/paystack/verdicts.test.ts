@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   amountMatches,
-  assertNotLiveKey,
+  assertPaystackTestKey,
   paystackMode,
   paystackPaidAt,
   windowExpired,
@@ -36,10 +36,9 @@ test('mode: test key, live key refused, no key "not configured"', () => {
   assert.equal(paystackMode('sk_test_abc'), 'test');
   assert.equal(paystackMode(undefined), 'not configured');
   assert.equal(paystackMode(''), 'not configured');
-  assert.doesNotThrow(() => assertNotLiveKey('sk_test_abc'));
-  assert.doesNotThrow(() => assertNotLiveKey(undefined));
-  assert.throws(() => assertNotLiveKey('sk_live_abc'), /live/i);
-  assert.throws(() => assertNotLiveKey('  sk_live_abc'), /live/i);
+  for (const allowed of [undefined, '', '   ', 'sk_test_abc', '  sk_test_abc  ']) {
+    assert.doesNotThrow(() => assertPaystackTestKey(allowed), `refused ${JSON.stringify(allowed)}`);
+  }
 });
 
 test("Paystack's own paid time is read from the payload, or null", () => {
@@ -48,4 +47,28 @@ test("Paystack's own paid time is read from the payload, or null", () => {
   assert.equal(paystackPaidAt({}), null);
   assert.equal(paystackPaidAt({ paid_at: 'not a date' }), null);
   assert.equal(paystackPaidAt({ paid_at: 12345 }), null);
+});
+
+test('PAYSTACK_SECRET_KEY is an allow-list: every key but sk_test_ is refused, and never quoted', () => {
+  const refused = [
+    'sk_live_SECRETPART',
+    '  sk_live_SECRETPART',
+    'rk_live_SECRETPART',
+    'rk_test_SECRETPART',
+    'pk_test_SECRETPART',
+    'pk_live_SECRETPART',
+    'SK_TEST_SECRETPART',
+    'xsk_test_SECRETPART',
+    '"sk_test_SECRETPART"',
+    'sk_test_SECRET PART',
+    'sk_test_',
+    'SECRETPART',
+  ];
+  for (const key of refused) {
+    assert.throws(
+      () => assertPaystackTestKey(key),
+      (error: Error) => /not a Paystack TEST secret key/.test(error.message) && !/SECRET ?PART/.test(error.message),
+      `accepted ${key}`,
+    );
+  }
 });

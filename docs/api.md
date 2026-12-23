@@ -277,7 +277,8 @@ A settings view:
 ```
 
 `paystackMode` is read-only (`"test"` or `"not configured"`), from the
-environment. The backend refuses to start with a live key.
+environment. The backend refuses to start with any `PAYSTACK_SECRET_KEY` but an empty one or
+a test secret key (`sk_test_`): live and restricted keys are refused.
 
 PAY-2 adds two read-only fields, from the environment: `paymentProvider`
 (`"paystack"` or `"monnify"`: the gateway for new card payments) and

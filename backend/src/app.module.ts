@@ -12,7 +12,7 @@ import { UsersService } from './users/users.service';
 import { LockService } from './lock/lock.service';
 import { HttpPaystackGateway, PaystackGateway } from './paystack/paystack.gateway';
 import { PaystackController } from './paystack/paystack.controller';
-import { assertNotLiveKey } from './paystack/verdicts';
+import { assertPaystackTestKey } from './paystack/verdicts';
 import { GatewayRegistry } from './gateways/payment-gateway';
 import { assertPaymentConfig } from './gateways/payment-config';
 import { MonnifyGateway } from './monnify/monnify.gateway';
@@ -79,11 +79,11 @@ import { envFileOptions } from './config/test-run';
     SiteConfigService,
     UsersService,
     LockService,
-    // Test keys only until go-live: a live key stops the app from starting.
+    // Test keys only until go-live: any key but sk_test_ stops the app from starting.
     {
       provide: PaystackGateway,
       useFactory: () => {
-        assertNotLiveKey(process.env.PAYSTACK_SECRET_KEY);
+        assertPaystackTestKey(process.env.PAYSTACK_SECRET_KEY);
         return new HttpPaystackGateway();
       },
     },

@@ -160,7 +160,7 @@ for name in DROPLET_IP ACME_EMAIL; do
   read -r -p "$name: " v && echo "$name=$v" >> .env
 done
 read -r -s -p "Paystack TEST secret key (sk_test_...): " v && echo && echo "PAYSTACK_SECRET_KEY=$v" >> .env; unset v
-grep -c '^PAYSTACK_SECRET_KEY=sk_test_' .env    # must print 1: the backend refuses a live key anyway
+grep -c '^PAYSTACK_SECRET_KEY=sk_test_' .env    # must print 1: the backend starts with no other key
 ls -l .env                                      # -rw------- deploy deploy
 ```
 
@@ -571,6 +571,15 @@ sudo, so the backup runs the script directly (the same script the
    ```
    Stop if it fails: nothing live has changed.
 4. Add any new `.env` names the release needs (hidden prompt for secrets).
+   Check the Paystack key **before any downtime**: from TERM-1 on, the api
+   starts only with an empty `PAYSTACK_SECRET_KEY` or an `sk_test_` one. Both
+   lines print a count or yes/no, never the value:
+   ```bash
+   grep -c '^PAYSTACK_SECRET_KEY=' .env; grep -cE '^PAYSTACK_SECRET_KEY=sk_test_[^[:space:]]+$' .env
+   docker compose -f compose.prod.yml exec -T api node -e 'console.log(/^sk_test_\S+$/.test((process.env.PAYSTACK_SECRET_KEY || "").trim()) ? "yes" : "no")'
+   ```
+   Go on only if it prints `1`, `1` and `yes`. Otherwise stop: the new api
+   would not start (or card payments are not configured).
 5. At a quiet moment, still serving: check no payment is PENDING (else wait),
    then back up **before** the checkout, with the **running release's**
    script, run directly. The api must be **running**: `backup.sh` takes the

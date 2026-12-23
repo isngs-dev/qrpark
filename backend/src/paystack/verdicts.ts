@@ -30,19 +30,22 @@ export function amountMatches(payment: { amountKobo: number }, payload: Record<s
 
 export type PaystackMode = 'test' | 'not configured';
 
-/** For the Admin Portal, read-only. A live key never gets this far: see assertNotLiveKey. */
+/** For the Admin Portal, read-only. No other key gets this far: see assertPaystackTestKey. */
 export function paystackMode(secretKey: string | undefined): PaystackMode {
   return secretKey && secretKey.trim().startsWith('sk_test_') ? 'test' : 'not configured';
 }
 
 /**
- * Test keys only until go-live is approved (CLAUDE.md). The backend refuses
- * to start with a live key rather than take real money by accident.
+ * Test keys only until go-live is approved (CLAUDE.md). An allow-list, not a
+ * list of bad prefixes: empty, or a test secret key (sk_test_...). Anything
+ * else (sk_live_, a restricted rk_live_ or rk_test_, a public key, a typo)
+ * stops the backend from starting. The message never holds the value.
  */
-export function assertNotLiveKey(secretKey: string | undefined): void {
-  if (secretKey && secretKey.trim().startsWith('sk_live_')) {
+export function assertPaystackTestKey(secretKey: string | undefined): void {
+  const key = secretKey?.trim();
+  if (key && !/^sk_test_\S+$/.test(key)) {
     throw new Error(
-      'PAYSTACK_SECRET_KEY is a LIVE key. Only test keys are allowed until go-live is approved.',
+      'PAYSTACK_SECRET_KEY is not a Paystack TEST secret key (sk_test_...). Live and restricted keys are refused until go-live is approved.',
     );
   }
 }

@@ -12,7 +12,7 @@ import { assertNotLiveMonnifyKey, isSandboxApiKey } from '../monnify/verdicts';
  *                        MONNIFY_CONTRACT_CODE and an https MONNIFY_REDIRECT_URL
  *                        must all be set
  *
- * Paystack's own live-key refusal (paystack/verdicts.ts, assertNotLiveKey) is
+ * Paystack's own live-key refusal (paystack/verdicts.ts, assertPaystackTestKey) is
  * unchanged and still runs.
  */
 export function assertPaymentConfig(env: NodeJS.ProcessEnv): void {

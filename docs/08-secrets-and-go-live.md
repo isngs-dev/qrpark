@@ -12,7 +12,7 @@ is made is in `docs/07-deploy-digitalocean.md` step 6.
 | `REDIS_PASSWORD` | yes | `openssl rand -hex 32` on the server | redis, api |
 | `JWT_SECRET` | yes | `openssl rand -base64 48` on the server | api (tokens; also keys the sign-in throttle hashes) |
 | `QRPARK_CLIENT_ADDRESS_SECRET` | yes | `openssl rand -hex 32` on the server, once | api and portal (T13), the same value |
-| `PAYSTACK_SECRET_KEY` | yes | typed at a hidden prompt, from qrpark's own Paystack **test** business (`sk_test_...`) | api |
+| `PAYSTACK_SECRET_KEY` | yes | typed at a hidden prompt, from qrpark's own Paystack **test** business (`sk_test_...`); any other key, live or restricted, stops the api | api |
 | `SEED_ADMIN_PASSWORD`, `SEED_ENTRY_PASSWORD`, `SEED_BOOTH_PASSWORD`, `SEED_EXIT_PASSWORD` | yes, **temporary** | typed at a hidden prompt for seeding, then **deleted from `.env`**. 12+ characters, not obvious, and **without `$` `#` `'` `"` `` ` `` `\` or spaces** (the seed refuses them: `.env` would store them mangled) | seed service only |
 | `SEED_ADMIN_USERNAME`, `SEED_ADMIN_NAME` | no, temporary | typed; deleted with the passwords | seed service only |
 | `API_HOST`, `ADMIN_HOST` | no | `qrpark-api.gsds.com.ng`, `qrpark-admin.gsds.com.ng` (or the sslip.io fallback) | caddy, portal |
