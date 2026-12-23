@@ -358,7 +358,9 @@ its name is saved with it. Nothing is saved when: the location is not a BOOTH
 (400), Paystack does not know the id (400), the terminal is not of the
 server's mode (400), Paystack does not answer or the key is not set (503), or
 another booth has it (409). Audited: `GATE_TERMINAL_CHANGED`
-`{ code, terminalId: { from, to }, terminalName: { from, to } }`.
+`{ code, terminalId: { from, to }, terminalName: { from, to } }`. This answer
+also has `cardTerminalStatus`, Paystack's word for the terminal now (`active`...,
+or `null`); it is not stored and no other route returns it.
 
 ---
 
@@ -880,9 +882,11 @@ Response: `{ "received": true }`.
 
 ## Admin: transfers needing attention (TRANSFER-1, ADMIN only)
 
-Monnify payments with money Monnify reports that we did not accept. Never
-revenue, never PAID; nothing here settles or refunds (that is done in the
-Monnify dashboard).
+Payments with money their gateway reports that we did not accept (Monnify; a
+Paystack pass payment; TERM-1: a card terminal payment). Never revenue, never
+PAID; nothing here settles or refunds (that is done in that gateway's
+dashboard). `text` names the payment's own gateway: `Monnify`, `Paystack`, or
+`E-Parking Solution Paystack` for a card terminal.
 
 ### `GET /admin/payments/attention?state=open|handled|all` → 200
 
@@ -1894,7 +1898,8 @@ The transactions, incomplete, finance and audit routes also answer a CSV:
 { "day": "2026-11-09",
   "tickets": { "issued": 120, "paid": 100, "unpaid": 20, "validated": 90, "inProgress": 25, "neverValidated": 5 },
   "revenue": { "cash": { "count": 60, "kobo": 3000000 }, "card": { "count": 40, "kobo": 2000000 },
-               "transfer": { "count": 0, "kobo": 0 }, "total": { "count": 100, "kobo": 5000000 } },
+               "transfer": { "count": 0, "kobo": 0 }, "terminal": { "count": 0, "kobo": 0 },
+               "total": { "count": 100, "kobo": 5000000 } },
   "notRevenue": { "duplicate": { "count": 1, "kobo": 50000 }, "cancelled": { "count": 2, "kobo": 100000 } } }
 ```
 
@@ -1912,7 +1917,7 @@ Query: `from`, `to`, `page`, `pageSize`, and the optional filters
 | `state` | `UNPAID`, `PAID` (paid, not validated, still valid), `VALIDATED`, `EXPIRED` (not validated, past `valid_until`) |
 | `category` | category code on the ticket |
 | `entryGate` / `booth` | location code (the entry gate that issued it / the booth that took the payment) |
-| `method` | `CASH`, `CARD` or `TRANSFER` (of the paying payment) |
+| `method` | `CASH`, `CARD`, `TRANSFER` or `TERMINAL` (TERM-1), of the paying payment; else 400 |
 | `operator` | user id: issued it, took the payment or validated it |
 
 Newest first. A row (the ticket and what happened to it):
@@ -1941,7 +1946,7 @@ Entry gate, Issued by, State, Method, Paid (Lagos), Booth, Paid by, Validated
   "payments": [ { "id": "uuid", "reference": "QRP_...", "method": "CARD", "provider": "PAYSTACK", "status": "ABANDONED", "amountKobo": 50000,
                   "createdAt": "...", "paidAt": null, "paystackPaidAt": null,
                   "booth": { ... }, "operator": { ... },
-                  "cancelledAt": "...", "forced": false, "countedAsRevenue": false } ],
+                  "cancelledAt": "...", "forced": false, "countedAsRevenue": false, "terminal": null } ],
   "scans": [ { "occurredAt": "...", "kind": "EXIT", "result": "VALID", "gate": { ... }, "operator": { ... } } ],
   "reprints": [ { "occurredAt": "...", "by": { ... } } ] }
 ```
@@ -1951,6 +1956,17 @@ Every payment attempt is listed (`countedAsRevenue` is true for SUCCESS only).
 not cancelled). `provider` (PAY-2) is `PAYSTACK` or `MONNIFY` for a card
 payment, null for cash. `method` (TRANSFER-1) may be `TRANSFER`, or `ONLINE`
 for a Monnify payment never confirmed.
+
+TERM-1: a card terminal payment has `method` `TERMINAL`, `provider`
+`PAYSTACK_TERMINAL`, and
+
+```json
+"terminal": { "terminalId": "...", "mode": "test", "lastSentAt": "...", "deliveredAt": "...", "sendAgainAt": ["..."] }
+```
+
+`lastSentAt` null: never sent to the terminal. `sendAgainAt`: each "Send
+again" (from its audit rows). `forced: true` is "cancel anyway". Paystack's
+request code, request id and offline reference are never returned.
 
 ### `GET /admin/reports/incomplete` → 200 (or CSV)
 
@@ -1973,8 +1989,10 @@ Amount (NGN), Amount (kobo), Entry gate, Issued by, Paid, Booth, Paid by`
 ### `GET /admin/reports/finance` → 200 (or CSV)
 
 SUCCESS payments by the Lagos day they were recorded PAID. Each money value
-is `{ count, kobo }`; each split is `{ cash, card, transfer, total }`
-(`transfer`: TRANSFER-1; shown as `...` below). Payments on the attention list
+is `{ count, kobo }`; each split is `{ cash, card, transfer, terminal, total }`
+(`transfer`: TRANSFER-1; `terminal`: TERM-1, paid on a booth's card terminal,
+money that settles to E-Parking Solution's Paystack business; both left out of
+the examples below). `total` is the sum of the other four. Payments on the attention list
 are never SUCCESS, so never in any figure here.
 
 ```json
@@ -2004,6 +2022,9 @@ pass payment is in `byBooth`, `byOperator`, `byDay`, the analytics or the CSV.
 PAY-2: each duplicate and cancelled row names its `provider`; the note and
 the CSV's forced-cancel note name that gateway ("refund it in the Monnify
 dashboard" for a Monnify duplicate). `paystackPaidAt` is null for Monnify.
+TERM-1: for a card terminal payment the note says "refund it in the E-Parking
+Solution Paystack dashboard", the CSV's forced-cancel note "Cancelled anyway:
+Paystack or the terminal did not answer", and `paystackPaidAt` is null.
 
 `byDay` lists every Lagos day from `from` to `to`, oldest first, a day with no
 payment at `{ "count": 0, "kobo": 0 }` (UI-1); its days add up to `total`.
@@ -2047,7 +2068,7 @@ at the booth in the range and still ABANDONED (one that Paystack later settled
 is revenue, not listed here). Neither is a refund or a correction: they are
 shown, with their reference, so they can be handled off-system in the Paystack
 dashboard. TRANSFER-1: each duplicate and cancelled row also names its
-`method` (`CARD`, `TRANSFER`, or `ONLINE` for a cancelled Monnify payment);
+`method` (`CARD`, `TRANSFER`, `TERMINAL`, or `ONLINE` for a cancelled Monnify payment);
 the CSV's Method column is that method.
 
 CSV: one row per payment. Columns `Time (Lagos), Ticket, Method, Status,

@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { AuditService } from '../audit/audit.service';
-import { ATTENTION_TEXT } from '../monnify/verdicts';
+import { attentionText } from './settlement.service';
 import { personLabel } from '../reports/report-rules';
 
 /**
@@ -74,7 +74,7 @@ export class AttentionService {
       feeKobo: r.amountKobo,
       createdAt: r.createdAt,
       reason: r.attentionReason!,
-      text: ATTENTION_TEXT[r.attentionReason!],
+      text: attentionText(r.attentionReason!, r.provider),
       reportedAt: r.attentionAt,
       amountReceivedKobo: r.attentionAmountPaidKobo,
       booth: r.gate ? { code: r.gate.code, name: r.gate.name } : null,

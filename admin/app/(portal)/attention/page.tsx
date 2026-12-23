@@ -36,9 +36,9 @@ export default async function AttentionPage({ searchParams }: { searchParams: Pr
         <p className="text-[12.5px] text-ink-soft">All times are Lagos time</p>
       </div>
       <div className="mb-4 rounded-[9px] bg-accent-wash px-4 py-3 text-[12.5px] text-accent">
-        Money Monnify reports that this system did not accept: a part or over payment, a method we did not offer, a reversal, a
-        rejected transfer, or a payment for a pass cancelled meanwhile. None of it is revenue, and none of it paid a ticket or a pass. Confirm with Monnify, settle or refund it in the
-        Monnify dashboard, then mark it handled here. Marking it handled changes nothing about the payment or the ticket.
+        Money Monnify or Paystack reports that this system did not accept: a part or over payment, a method we did not offer, a reversal, a
+        rejected transfer, or a payment for a pass cancelled meanwhile. None of it is revenue, and none of it paid a ticket or a pass. Confirm with the gateway named under Payment, settle or refund it in
+        that gateway&apos;s dashboard, then mark it handled here. Marking it handled changes nothing about the payment or the ticket.
       </div>
       <div className="mb-4 flex gap-2">
         {tab('open', 'Not yet handled')}
@@ -52,7 +52,7 @@ export default async function AttentionPage({ searchParams }: { searchParams: Pr
         <TableWrap>
           <thead>
             <tr>
-              <Th>Reported</Th><Th>Why</Th><Th>Ticket or pass</Th><Th align="right">Fee</Th><Th align="right">Monnify says received</Th>
+              <Th>Reported</Th><Th>Why</Th><Th>Ticket or pass</Th><Th align="right">Fee</Th><Th align="right">Gateway says received</Th>
               <Th>Method</Th><Th>Payment</Th><Th>Booth</Th><Th>Operator</Th><Th>Reference</Th><Th>Handled</Th>
             </tr>
           </thead>
@@ -62,7 +62,7 @@ export default async function AttentionPage({ searchParams }: { searchParams: Pr
                 <Td>{lagosTime(r.reportedAt)}</Td>
                 <Td>
                   <Pill tone="bad">{ATTENTION_LABELS[r.reason] ?? r.reason}</Pill>
-                  <p className="mt-1 max-w-[320px] text-xs text-ink-soft">{r.text}</p>
+                  <p className="mt-1 max-w-[320px] text-xs whitespace-normal text-ink-soft">{r.text}</p>
                 </Td>
                 <Td variant="mono">
                   {r.pass ? (

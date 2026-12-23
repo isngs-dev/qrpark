@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
+import { gatewayName } from '../gateways/gateway-names';
 import {
   AUDIT_ACTIONS,
   PAGE_SIZE_DEFAULT,
@@ -36,6 +37,9 @@ import { CSV_BATCH_ROWS, keysetPages } from './csv-stream';
  *   revenue   by the Lagos day the backend recorded them PAID (payment.paid_at);
  *             SUCCESS only. DUPLICATE (refund in the Paystack dashboard) and
  *             cancelled card payments are listed apart and never counted.
+ *             TERM-1: card terminal payments are a figure of their own
+ *             (terminal), inside every total; that money settles to E-Parking
+ *             Solution's Paystack business, not Pay online's.
  *   incomplete  not validated; IN_PROGRESS while valid (today), NEVER_VALIDATED after;
  *             grouped by issue day, entry gate, paying booth ("Unpaid (no booth)")
  *             and issuing operator.
@@ -53,6 +57,8 @@ export interface Money {
   count: number;
   kobo: number;
 }
+/** TERM-1: `terminal` is the booth's card terminal; `total` is the sum of the other four. */
+type Split = { cash: Money; card: Money; transfer: Money; terminal: Money; total: Money };
 interface GateRef {
   id: string;
   code: string;
@@ -65,6 +71,8 @@ interface Person {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SUFFIX = /^[A-HJKMNP-Z2-9]{3,8}$/;
+/** How a ticket can have been paid; ONLINE is only ever an unconfirmed payment. */
+const PAID_METHODS = ['CASH', 'CARD', 'TRANSFER', 'TERMINAL'] as const;
 const STATES = ['UNPAID', 'PAID', 'VALIDATED', 'EXPIRED'] as const;
 
 /** [from, to] Lagos days as instants, inclusive of [to]. $a and $b are the parameter numbers. */
@@ -145,7 +153,7 @@ export class ReportsService {
     if (f.entryGate !== undefined) add((i) => `eg.code = $${i}`, f.entryGate);
     if (f.booth !== undefined) add((i) => `bg.code = $${i}`, f.booth);
     if (f.method !== undefined) {
-      if (f.method !== 'CASH' && f.method !== 'CARD' && f.method !== 'TRANSFER') throw new BadRequestException('method: CASH, CARD or TRANSFER.');
+      if (!(PAID_METHODS as readonly string[]).includes(f.method)) throw new BadRequestException(`method: one of ${PAID_METHODS.join(', ')}.`);
       add((i) => `p.method = $${i}::payment_method`, f.method);
     }
     if (f.operator !== undefined) {
@@ -254,7 +262,11 @@ export class ReportsService {
       `SELECT p.id::text AS id, p.reference, p.method::text AS method, p.status::text AS status, p.amount_kobo,
               p.provider::text AS provider, p.created_at, p.paid_at, p.paystack_paid_at,
               g.id::text AS g_id, g.code AS g_code, g.name AS g_name, u.id::text AS u_id, u.name AS u_name, u.deleted_at AS u_del,
-              a.occurred_at AS cancelled_at, (a.detail->>'forced')::boolean AS forced
+              a.occurred_at AS cancelled_at, (a.detail->>'forced')::boolean AS forced,
+              p.terminal_id, p.terminal_mode, p.terminal_pushed_at, p.terminal_delivered_at,
+              ARRAY(SELECT s.occurred_at FROM audit_log s
+                     WHERE s.action = 'PAYMENT_TERMINAL_RESENT' AND s.target_type = 'payment' AND s.target_id = p.id::text
+                     ORDER BY s.occurred_at) AS send_again_at
          FROM payment p JOIN gate g ON g.id = p.gate_id JOIN app_user u ON u.id = p.operator_id
          LEFT JOIN audit_log a ON a.action = 'PAYMENT_CANCELLED' AND a.target_type = 'payment' AND a.target_id = p.id::text
         WHERE p.site_id = $1::uuid AND p.ticket_id = $2::uuid ORDER BY p.created_at`,
@@ -285,7 +297,7 @@ export class ReportsService {
         // in that gateway's dashboard, e.g. to refund a DUPLICATE. Nothing else of the gateway's is returned.
         reference: p.reference as string,
         method: p.method as string,
-        // PAY-2: PAYSTACK or MONNIFY for a card, null for cash.
+        // PAY-2: PAYSTACK or MONNIFY for a card, null for cash; TERM-1: PAYSTACK_TERMINAL.
         provider: (p.provider as string | null) ?? null,
         status: p.status as string,
         amountKobo: n(p.amount_kobo),
@@ -297,6 +309,17 @@ export class ReportsService {
         cancelledAt: (p.cancelled_at as Date | null) ?? null,
         forced: p.cancelled_at ? Boolean(p.forced) : null,
         countedAsRevenue: p.status === 'SUCCESS',
+        // TERM-1: where and when it was sent. Paystack's request code, id and offline reference are never returned.
+        terminal:
+          p.provider === 'PAYSTACK_TERMINAL'
+            ? {
+                terminalId: p.terminal_id as string,
+                mode: p.terminal_mode as string,
+                lastSentAt: (p.terminal_pushed_at as Date | null) ?? null,
+                deliveredAt: (p.terminal_delivered_at as Date | null) ?? null,
+                sendAgainAt: p.send_again_at as Date[],
+              }
+            : null,
       })),
       scans: scans.map((s) => ({
         occurredAt: s.occurred_at as Date,
@@ -386,11 +409,17 @@ export class ReportsService {
     // TRANSFER-1: a bank transfer Monnify confirmed. Only SUCCESS rows reach
     // here; a payment on the attention list is never SUCCESS (payment_attention_check).
     const transfer = of('TRANSFER');
+    // TERM-1 (O4): paid on the booth's card terminal, whatever the customer used there.
+    const terminal = of('TERMINAL');
     return {
       cash,
       card,
       transfer,
-      total: { count: cash.count + card.count + transfer.count, kobo: cash.kobo + card.kobo + transfer.kobo },
+      terminal,
+      total: {
+        count: cash.count + card.count + transfer.count + terminal.count,
+        kobo: cash.kobo + card.kobo + transfer.kobo + terminal.kobo,
+      },
     };
   }
 
@@ -465,7 +494,7 @@ export class ReportsService {
    * UI-1: what the Finance charts draw, all summed here in whole kobo on Lagos
    * days and hours. The trend's bucket is chosen from the range (bucketKind).
    */
-  private async analytics(siteId: string, r: Range, total: { cash: Money; card: Money; transfer: Money; total: Money }, byDay: Array<{ day: string; cash: Money; card: Money; transfer: Money; total: Money }>) {
+  private async analytics(siteId: string, r: Range, total: Split, byDay: Array<{ day: string } & Split>) {
     // PASS-1: ticket revenue only; pass payments are summed separately (passes, combined).
     const success = `p.site_id = $1::uuid AND p.status = 'SUCCESS' AND p.ticket_id IS NOT NULL AND ${inRange('p.paid_at', 2, 3)}`;
     const kind = bucketKind(r);
@@ -585,7 +614,7 @@ export class ReportsService {
       yield* paid;
       yield [
         ...duplicates.map((d) => line(d.paystackPaidAt, d.ticketNumber, d.method, 'DUPLICATE', false, d.amountKobo, d.booth?.name, d.operator?.label, d.reference, d.note)),
-        ...cancelled.map((c) => line(c.cancelledAt, c.ticketNumber, c.method, 'CANCELLED', false, c.amountKobo, c.booth?.name, c.operator?.label, c.reference, c.forced ? `Cancelled (forced: ${gatewayName(c.provider)} could not be reached)` : 'Cancelled at the booth')),
+        ...cancelled.map((c) => line(c.cancelledAt, c.ticketNumber, c.method, 'CANCELLED', false, c.amountKobo, c.booth?.name, c.operator?.label, c.reference, cancelNote(c))),
       ];
     }
     return {
@@ -740,7 +769,9 @@ async function* cells<R>(pages: AsyncIterable<R[]>, row: (r: R) => string[]): As
   for await (const page of pages) yield page.map(row);
 }
 
-/** PAY-2: a card payment's gateway, by name, for report notes. */
-function gatewayName(provider: string | null | undefined): string {
-  return provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
+/** How a payment was cancelled, for the CSV. "Cancel anyway" on a terminal: Paystack OR the terminal gave no answer. */
+function cancelNote(c: { forced: boolean; provider: string }): string {
+  if (!c.forced) return 'Cancelled at the booth';
+  if (c.provider === 'PAYSTACK_TERMINAL') return 'Cancelled anyway: Paystack or the terminal did not answer';
+  return `Cancelled (forced: ${gatewayName(c.provider)} could not be reached)`;
 }

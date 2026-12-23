@@ -186,7 +186,14 @@ the original issuer. Every miss is the same 404.
   operator), Paystack mode shown read-only. There is no validity-hours setting:
   a ticket is valid on the day it was issued.
 - **Locations**: entry gates, payment booths and exit gates; create, rename,
-  take out of service.
+  take out of service. A booth also has its **card terminal** (TERM-1): the
+  admin types the Paystack terminal id, Paystack confirms it, and the page shows
+  the name and status Paystack gives, so a wrong terminal is noticed.
+- **Card terminal** (TERM-1): the switch (OFF by default) and the Paystack
+  customer code. The mode (test or live) and whether a key is set are shown,
+  never edited. While the mode is live every page carries a red **LIVE CARD
+  PAYMENTS** bar, whether the switch is on or not; if the mode cannot be read
+  the page says so instead of staying quiet.
 - **Operators**: create accounts with one job (entry, payment, exit) and one
   location of the matching kind; activate/deactivate; reset password; **delete**.
   Delete is a soft delete: the account disappears from the accounts list and
@@ -209,7 +216,9 @@ the original issuer. Every miss is the same 404.
   - Key figures: revenue and number of payments, each with its change against
     the **previous period** (the same number of days just before the range);
     the average payment; the best day; the busiest hour.
-  - **Cash** and **Card** as two tiles: amount, count and share of the total.
+  - **Cash**, **Card**, **Transfer** and **Card terminal** (TERM-1) side by side:
+    amount, count and share of the total. Card terminal money settles to
+    E-Parking Solution's Paystack account and is refunded there.
   - A revenue **trend**, cash and card stacked, in buckets the backend chooses
     from the range: days up to 31 days, weeks (Monday to Sunday) up to 120,
     months beyond; a quiet bucket shows as zero.

@@ -322,6 +322,8 @@ export class ConfigService {
   async updateGate(id: string, input: { name?: string; isActive?: boolean; cardTerminalId?: string | null }, actorId: string) {
     const siteId = await this.site.getId();
     const data: { name?: string; isActive?: boolean; cardTerminalId?: string | null; cardTerminalName?: string | null } = {};
+    // Paystack's word for the terminal ("active"...), for this answer only: it is not stored, it would go stale.
+    let terminalStatus: string | null = null;
     if (input.name !== undefined) data.name = cleanName(input.name, 'gate');
     if (input.isActive !== undefined) data.isActive = input.isActive;
     if (input.cardTerminalId !== undefined) {
@@ -330,7 +332,9 @@ export class ConfigService {
       if (!gate) throw new NotFoundException('Unknown gate at this site');
       if (terminalId !== null && gate.direction !== 'BOOTH') throw new BadRequestException('Only a payment booth has a card terminal.');
       data.cardTerminalId = terminalId;
-      data.cardTerminalName = terminalId === null ? null : (await this.lookUpTerminal(terminalId)).name;
+      const found = terminalId === null ? null : await this.lookUpTerminal(terminalId);
+      data.cardTerminalName = found?.name ?? null;
+      terminalStatus = found?.status ?? null;
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -349,7 +353,7 @@ export class ConfigService {
         this.audit.record({ client: tx, actorId, action, targetType: 'gate', targetId: id, detail: { code: after.code, ...what } });
       if (Object.keys(changed).length > 0) await record('GATE_UPDATED', changed);
       if (Object.keys(terminal).length > 0) await record('GATE_TERMINAL_CHANGED', terminal);
-      return after;
+      return input.cardTerminalId === undefined ? after : { ...after, cardTerminalStatus: terminalStatus };
     }).catch((error) => conflictOn(error, 'Another booth already uses this card terminal'));
   }
 }

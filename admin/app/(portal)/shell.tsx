@@ -42,12 +42,15 @@ export function Shell({
   user,
   siteName,
   signOut,
+  liveBar,
   children,
 }: {
   nav: NavItem[];
   user: { name: string; username: string; role: string } | null;
   siteName: string;
   signOut: React.ReactNode;
+  /** TERM-1: under the header, so it stays in sight while a page scrolls. */
+  liveBar: React.ReactNode;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -161,6 +164,7 @@ export function Shell({
           {signOut}
         </div>
       </header>
+      {liveBar}
 
       <div className="portal-shell" data-collapsed={collapsed}>
         {/* Wide screens: a column in the grid. Narrow: a drawer over the

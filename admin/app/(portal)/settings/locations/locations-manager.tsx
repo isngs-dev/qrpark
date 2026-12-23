@@ -2,6 +2,7 @@
 
 import { useActionState } from 'react';
 import { createGate, updateGate, type ActionState } from '@/lib/config-actions';
+import { setBoothTerminal } from '@/lib/terminal-actions';
 import { LOCATION_KINDS, LOCATION_LABELS, type Gate } from '@/lib/config-types';
 import { Card, Feedback, Field, Select, SubmitButton } from '../form-bits';
 
@@ -15,17 +16,25 @@ import { Card, Feedback, Field, Select, SubmitButton } from '../form-bits';
  * Code and kind are fixed once created; tickets, payments and scans name the
  * location. Take one out of service instead. Each operator works at one
  * in-service location of their job's kind.
+ *
+ * TERM-1: a booth's row also has its Paystack card terminal. The backend asks
+ * Paystack about it before saving, and the name shown is Paystack's.
  */
 export function LocationsManager({ gates }: { gates: Gate[] }) {
   const [createState, create] = useActionState<ActionState, FormData>(createGate, {});
   const [editState, edit] = useActionState<ActionState, FormData>(updateGate, {});
+  const [terminalState, setTerminal] = useActionState<ActionState, FormData>(setBoothTerminal, {});
 
   return (
     <>
       {LOCATION_KINDS.map((kind) => {
         const ofKind = gates.filter((g) => g.direction === kind);
         return (
-          <Card key={kind} title={`${LOCATION_LABELS[kind]}s`}>
+          <Card
+            key={kind}
+            title={`${LOCATION_LABELS[kind]}s`}
+            description={kind === 'BOOTH' ? 'Card terminal: the Paystack terminal standing at this booth, by its id. One terminal belongs to one booth.' : undefined}
+          >
             {ofKind.length === 0 ? (
               <p className="text-sm text-ink-soft">None yet.</p>
             ) : (
@@ -36,6 +45,7 @@ export function LocationsManager({ gates }: { gates: Gate[] }) {
                       <th className="px-2 pb-2 whitespace-nowrap">Code</th>
                       <th className="px-2 pb-2 whitespace-nowrap">Name</th>
                       <th className="px-2 pb-2 whitespace-nowrap">Status</th>
+                      {kind === 'BOOTH' ? <th className="px-2 pb-2 whitespace-nowrap">Card terminal</th> : null}
                       <th className="px-2 pb-2 whitespace-nowrap" />
                     </tr>
                   </thead>
@@ -53,6 +63,36 @@ export function LocationsManager({ gates }: { gates: Gate[] }) {
                         <td className="whitespace-nowrap px-2 py-2">
                           <span className={gate.isActive ? 'text-good' : 'text-ink-soft'}>{gate.isActive ? 'in service' : 'out of service'}</span>
                         </td>
+                        {kind === 'BOOTH' ? (
+                          <td className="whitespace-nowrap px-2 py-2">
+                            <div className="flex items-center gap-2">
+                              <form action={setTerminal} className="flex items-center gap-2">
+                                <input type="hidden" name="id" value={gate.id} />
+                                <input type="hidden" name="code" value={gate.code} />
+                                <input
+                                  key={gate.cardTerminalId ?? ''}
+                                  name="cardTerminalId"
+                                  aria-label={`Card terminal of ${gate.code}`}
+                                  defaultValue={gate.cardTerminalId ?? ''}
+                                  placeholder="Terminal id"
+                                  required
+                                  className="w-36 rounded border border-line px-2 py-1 font-mono text-xs"
+                                />
+                                <SubmitButton variant="quiet" pendingLabel="Asking Paystack…">Save</SubmitButton>
+                              </form>
+                              {gate.cardTerminalId ? (
+                                <form action={setTerminal}>
+                                  <input type="hidden" name="id" value={gate.id} />
+                                  <input type="hidden" name="code" value={gate.code} />
+                                  <SubmitButton variant="quiet" pendingLabel="…">Remove</SubmitButton>
+                                </form>
+                              ) : null}
+                            </div>
+                            <p className="mt-1 text-xs text-ink-soft">
+                              {gate.cardTerminalId ? (gate.cardTerminalName ?? 'Paystack gives it no name') : 'None: this booth is not offered Card on terminal'}
+                            </p>
+                          </td>
+                        ) : null}
                         <td className="whitespace-nowrap px-2 py-2 text-right">
                           <form action={edit}>
                             <input type="hidden" name="id" value={gate.id} />
@@ -67,6 +107,7 @@ export function LocationsManager({ gates }: { gates: Gate[] }) {
                 </table>
               </div>
             )}
+            {kind === 'BOOTH' ? <div className="mt-3"><Feedback state={terminalState} /></div> : null}
           </Card>
         );
       })}

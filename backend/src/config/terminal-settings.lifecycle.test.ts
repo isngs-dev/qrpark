@@ -53,7 +53,7 @@ test('A2 a bad customer code, null for the switch, or the mode is 400; switching
 test('A3 a booth\'s terminal: looked up at Paystack first, its name saved, audited; null removes it', async () => {
   t.terminal.lookups.set('T_100', { kind: 'found', name: 'Terminal one', status: 'active', domain: 'test' });
   const res = await gate(t.boothGateId, { cardTerminalId: ' T_100 ' });
-  assert.deepEqual([res.status, res.body.cardTerminalId, res.body.cardTerminalName], [200, 'T_100', 'Terminal one']);
+  assert.deepEqual([res.status, res.body.cardTerminalId, res.body.cardTerminalName, res.body.cardTerminalStatus], [200, 'T_100', 'Terminal one', 'active']);
   assert.deepEqual((await last('GATE_TERMINAL_CHANGED'))!.detail, { code: 'BOOTH_1', terminalId: { from: null, to: 'T_100' }, terminalName: { from: null, to: 'Terminal one' } });
   assert.equal((await admin('GET', '/admin/gates')).body.find((g: { id: string }) => g.id === t.boothGateId).cardTerminalId, 'T_100');
   const off = await gate(t.boothGateId, { cardTerminalId: null });

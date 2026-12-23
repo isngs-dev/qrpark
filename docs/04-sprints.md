@@ -269,9 +269,11 @@ before the next:
 1. Rules in CLAUDE.md, migration 0016, verdict rules and settlement.
 2. Terminal gateway, its key and mode, endpoints and the sweep, with a fake
    terminal gateway in the tests. (The switch, the customer code and each
-   booth's terminal can already be set through the admin API; their screens
-   are step 3.)
-3. Admin Portal: the booth's terminal, the switch, the LIVE bar, reports.
+   booth's terminal are set through the admin API; their screens are step 3.)
+3. Admin Portal: the booth's terminal, the switch, the LIVE bar, reports
+   (terminal payments have their own figure, inside every total). The portal
+   only shows "Send again" and "cancel anyway"; the buttons are the booth
+   operator's (owner, 2026-12-23), so they come with step 4.
 4. Booth app: "Card on terminal", the waiting screen, Send again; a new APK.
 
 The first real payment only with the owner's written go. How Paystack answers

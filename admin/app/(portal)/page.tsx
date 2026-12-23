@@ -22,6 +22,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
     { label: `Cash (${s.cash.count})`, value: naira(s.cash.kobo) },
     { label: `Card (${s.card.count})`, value: naira(s.card.kobo) },
     { label: `Transfer (${s.transfer.count})`, value: naira(s.transfer.kobo) },
+    { label: `Card terminal (${s.terminal.count})`, value: naira(s.terminal.kobo) },
   ];
 
   return (
@@ -59,7 +60,7 @@ export default async function DashboardPage({ searchParams }: { searchParams: Pr
       </Tiles>
 
       <p className="text-xs text-ink-soft">
-        Duplicate card payments (to refund in the card gateway's dashboard) and card payments cancelled at the booth are not revenue and
+        Duplicate card payments (to refund in the dashboard Finance names for each) and card payments cancelled at the booth are not revenue and
         are never counted in it. See <Link className="text-accent underline" href="/finance">Finance</Link> for the lists.
       </p>
     </ReportFrame>

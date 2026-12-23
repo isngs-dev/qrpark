@@ -1,7 +1,10 @@
 import { redirect } from 'next/navigation';
 import { signOut } from '@/lib/auth-actions';
+import { getSettings } from '@/lib/config';
 import { readSession } from '@/lib/session';
+import { liveState } from '@/lib/terminal-types';
 import { mayUsePortal } from '@/lib/users-types';
+import { LiveBar } from './live-bar';
 import { Shell, type NavItem } from './shell';
 
 /**
@@ -19,6 +22,9 @@ export default async function PortalLayout({ children }: { children: React.React
   const { user, refreshToken } = await readSession();
   if (!refreshToken) redirect('/login');
   if (user && !mayUsePortal(user.role)) redirect('/login');
+
+  // TERM-1: the red LIVE bar, on every page while the card terminals take real money.
+  const settings = await getSettings();
 
   const nav: NavItem[] = [
     { href: '/', label: 'Dashboard', icon: 'overview', group: 'Reports' },
@@ -38,6 +44,7 @@ export default async function PortalLayout({ children }: { children: React.React
     <Shell
       nav={nav}
       user={user ? { name: user.name, username: user.username, role: user.role } : null}
+      liveBar={<LiveBar initial={liveState(settings.ok ? settings.data.terminalMode : undefined)} />}
       siteName={user?.siteName ?? 'QR Parking'}
       signOut={
         <form action={signOut}>

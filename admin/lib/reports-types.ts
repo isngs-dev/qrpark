@@ -32,6 +32,8 @@ export interface Split {
   card: Money;
   /** TRANSFER-1: bank transfers through Monnify's checkout. */
   transfer: Money;
+  /** TERM-1: paid on a booth's card terminal; settles to E-Parking Solution. */
+  terminal: Money;
   total: Money;
 }
 
@@ -48,7 +50,7 @@ export interface TxRow {
   state: TicketState;
   entryGate: Place | null;
   issuedBy: Person | null;
-  paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | null;
+  paymentMethod: 'CASH' | 'CARD' | 'TRANSFER' | 'TERMINAL' | null;
   paidAt: string | null;
   booth: Place | null;
   paidBy: Person | null;
@@ -64,11 +66,12 @@ export interface Paged<T> extends Range {
   rows: T[];
 }
 
-export type Provider = 'PAYSTACK' | 'MONNIFY';
-export type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER' | 'ONLINE';
+export type Provider = 'PAYSTACK' | 'MONNIFY' | 'PAYSTACK_TERMINAL';
+export type PaymentMethod = 'CASH' | 'CARD' | 'TRANSFER' | 'TERMINAL' | 'ONLINE';
 
-/** PAY-2: a card gateway by name. */
+/** PAY-2: a card gateway by name. TERM-1: the card terminals are another Paystack business, with its own dashboard. */
 export function gatewayName(provider: Provider | null | undefined): string {
+  if (provider === 'PAYSTACK_TERMINAL') return 'E-Parking Solution Paystack';
   return provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
 }
 
@@ -89,6 +92,8 @@ export interface TxPayment {
   cancelledAt: string | null;
   forced: boolean | null;
   countedAsRevenue: boolean;
+  /** TERM-1: for a card terminal payment, where and when it was sent; null for any other. */
+  terminal: { terminalId: string; mode: string; lastSentAt: string | null; deliveredAt: string | null; sendAgainAt: string[] } | null;
 }
 
 export interface TxDetail {
@@ -265,7 +270,7 @@ export const INCOMPLETE_LABELS = {
   NEVER_VALIDATED: 'Never validated (earlier day)',
 } as const;
 
-export const METHOD_LABELS: Record<string, string> = { CASH: 'Cash', CARD: 'Card', TRANSFER: 'Transfer', ONLINE: 'Online, not yet confirmed' };
+export const METHOD_LABELS: Record<string, string> = { CASH: 'Cash', CARD: 'Card', TRANSFER: 'Transfer', TERMINAL: 'Card terminal', ONLINE: 'Online, not yet confirmed' };
 
 export const AUDIT_ACTION_LABELS: Record<string, string> = {
   CATEGORY_CREATED: 'Vehicle type added',

@@ -37,6 +37,14 @@ export interface Settings {
   paymentProvider: string;
   /** PAY-2, read-only: "sandbox" or "not configured". */
   monnifyMode: string;
+  /** TERM-1: the switch for new card terminal payments; off by default. */
+  terminalPaymentsEnabled: boolean;
+  /** TERM-1: Paystack's code of the walk-in customer (CUS_...); not a secret. */
+  terminalCustomerCode: string | null;
+  /** TERM-1, read-only: "test" or "live", from the backend's environment. */
+  terminalMode: string;
+  /** TERM-1, read-only: whether the backend has the terminal key; never the key. */
+  terminalKeySet: boolean;
 }
 
 export type LocationKind = 'ENTRY' | 'BOOTH' | 'EXIT';
@@ -55,6 +63,9 @@ export interface Gate {
   name: string;
   direction: LocationKind;
   isActive: boolean;
+  /** TERM-1: a booth's Paystack terminal, and the name Paystack gives it. */
+  cardTerminalId: string | null;
+  cardTerminalName: string | null;
 }
 
 /** Integer kobo as "₦1,234.56". String work on the digits only; never a division. */

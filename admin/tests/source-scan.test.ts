@@ -101,9 +101,9 @@ test('nothing changes state through a GET: GET forms (report filters) never call
     }
   }
   assert.ok(getForms >= 4, `${getForms} report filter forms`);
-  // Sprint 5c: route handlers are read-only downloads exporting GET only: the CSV (5c) and a pass's receipt image (PASS-1).
+  // Sprint 5c: route handlers are read-only downloads exporting GET only: the CSV (5c) a pass's receipt image (PASS-1), and test or live for the LIVE bar (TERM-1).
   const routeHandlers = all.filter((f) => /\/route\.(ts|js)$/.test(f.path));
-  assert.deepEqual(routeHandlers.map((f) => f.path).sort(), ['app/csv/[report]/route.ts', 'app/receipts/[passId]/route.ts']);
+  assert.deepEqual(routeHandlers.map((f) => f.path).sort(), ['app/csv/[report]/route.ts', 'app/receipts/[passId]/route.ts', 'app/terminal-mode/route.ts']);
   for (const handler of routeHandlers) {
     const exported = [...handler.text.matchAll(/export\s+(?:async\s+)?(?:function|const)\s+(\w+)/g)].map((m) => m[1]);
     assert.deepEqual(exported.filter((n) => n !== 'dynamic'), ['GET'], `${handler.path} exports ${exported.join(', ')}`);

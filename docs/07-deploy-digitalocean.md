@@ -509,8 +509,12 @@ grep -c '^PAYSTACK_TERMINAL_KEY=' .env; grep -cE '^PAYSTACK_TERMINAL_KEY=rk_test
 grep -c '^PAYSTACK_TERMINAL_MODE=' .env                                                                 # 1
 ```
 
-Then in the portal: the customer code, each booth's terminal, and last the
-switch (off until then). A wrong key or mode stops the api at start and names
+Then in the portal: the customer code (Configuration, Card terminal), each
+booth's terminal (Configuration, Locations; check the name Paystack gives it),
+and last the switch (off until then). In mode `live` every portal page has the
+red LIVE CARD PAYMENTS bar, whether the switch is on or not. Api and portal go
+up together: an older api does not say its mode, and the portal then warns
+"Could not check whether the card terminals are LIVE". A wrong key or mode stops the api at start and names
 the variable, never the value.
 
 ## 11. Backups — *not run yet on the server (proved locally)*

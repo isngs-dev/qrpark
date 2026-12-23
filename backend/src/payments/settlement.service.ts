@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { GatewayRegistry } from '../gateways/payment-gateway';
 import { amountMatches, paystackPaidAt, windowExpired } from '../paystack/verdicts';
+import { gatewayName } from '../gateways/gateway-names';
 import { ATTENTION_TEXT, monnifyAttention, monnifyConfirmedMethod, monnifyPaid, monnifyStorable } from '../monnify/verdicts';
 import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES, PASS_ONLINE_WINDOW_MINUTES, PAYSTACK_PASS_LATE_HOURS, TERMINAL_LATE_HOURS } from '../jobs/verify-schedule';
 import { paystackPassAttention, paystackPassMethod, paystackPassPaid } from '../paystack/pass-verdicts';
@@ -69,16 +70,12 @@ export const GATEWAY_PAYMENTS = { OR: [{ ticketId: { not: null } }, { passPeriod
 /** PASS-2c: the attention list takes Monnify payments, and Paystack PASS payments (the database says the same: 0013); TERM-1: and terminal payments (0016). */
 const ATTENTION_PAYMENTS = { OR: [{ provider: 'MONNIFY' as const }, { provider: 'PAYSTACK_TERMINAL' as const }, { provider: 'PAYSTACK' as const, passPeriodId: { not: null } }] };
 
-/** The attention text in the log, naming the payment's own gateway. */
-function attentionText(reason: keyof typeof ATTENTION_TEXT, provider: PaymentProvider | null): string {
+/** The attention text in the log and on the admin's list, naming the payment's own gateway. */
+export function attentionText(reason: keyof typeof ATTENTION_TEXT, provider: PaymentProvider | null): string {
   const text = ATTENTION_TEXT[reason];
   if (provider === 'PAYSTACK_TERMINAL') return text.replace(/Monnify/g, gatewayName(provider));
   return provider === 'PAYSTACK' ? text.replace(/Monnify/g, 'Paystack').replace(/the ticket fee/g, 'the amount due') : text;
 }
-
-/** The gateway as a person looks it up. TERM-1: the terminals are E-Parking Solution's, another Paystack business. */
-const gatewayName = (provider: PaymentProvider | null) =>
-  provider === 'MONNIFY' ? 'Monnify' : provider === 'PAYSTACK_TERMINAL' ? 'E-Parking Solution Paystack' : 'Paystack';
 
 /**
  * PASS-2c: the mark the settlement adds to Paystack's stored answer when a PASS payment is confirmed
