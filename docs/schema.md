@@ -36,15 +36,15 @@ cash or card, exit requires PAID.
 |---|---|
 | `user_role` | `ADMIN`, `ENTRY_OPERATOR`, `EXIT_OPERATOR`, `PAYMENT_OPERATOR` |
 | `gate_direction` | The kind of location: `ENTRY`, `EXIT`, `BOOTH` |
-| `payment_method` | `CASH`, `CARD`, `TRANSFER`, `ONLINE` (0008, TRANSFER-1). ONLINE: a Monnify payment not yet confirmed (the customer chooses card or transfer on Monnify's checkout); it becomes CARD or TRANSFER once, from Monnify's verify answer, when it is confirmed. A Paystack payment is always CARD |
-| `payment_provider` | `PAYSTACK`, `MONNIFY` (PAY-2). The gateway a payment was started with; set once, for every payment but cash |
+| `payment_method` | `CASH`, `CARD`, `TRANSFER`, `ONLINE` (0008, TRANSFER-1). ONLINE: a Monnify payment not yet confirmed (the customer chooses card or transfer on Monnify's checkout); it becomes CARD or TRANSFER once, from Monnify's verify answer, when it is confirmed. A Paystack ticket payment is always CARD. `TERMINAL` (0016, TERM-1): taken on the Paystack terminal at the booth, by whatever means Paystack's app there offers |
+| `payment_provider` | `PAYSTACK`, `MONNIFY` (PAY-2). The gateway a payment was started with; set once, for every payment but cash. `PAYSTACK_TERMINAL` (0016, TERM-1): E-Parking Solution's Paystack business, which owns the card terminals; another key than PAYSTACK |
 | `payment_attention_reason` | `PART_PAYMENT`, `OVER_PAYMENT`, `AMOUNT_MISMATCH`, `UNEXPECTED_METHOD`, `REVERSED`, `REJECTED` (0008, TRANSFER-1), `PASS_CANCELLED` (0009, PASS-1: confirmed for a pass cancelled meanwhile). Why Monnify reports money we did not accept |
 | `payment_status` | `PENDING`, `SUCCESS`, `FAILED`, `ABANDONED`, `DUPLICATE`. A cash payment is SUCCESS when recorded. DUPLICATE: the payment's gateway confirmed a card payment for a ticket already PAID; terminal, not revenue, refunded in that gateway's dashboard |
 | `ticket_payment_status` | `UNPAID`, `PAID` |
 | `ticket_validation_status` | `NOT_VALIDATED`, `VALIDATED`. EXPIRED is derived: not validated and `now() >= valid_until` |
 | `scan_kind` | `CHECK` (read-only), `EXIT` (single-use validation; a pass leaving), `ENTRY` (0010, PASS-3: a pass scanned in) |
 | `scan_result` | `VALID` (EXIT only), `ACTIVE` (CHECK only: paid, not validated, not expired), `PAYMENT_REQUIRED`, `ALREADY_USED`, `EXPIRED`, `INVALID_QR`, `NOT_FOUND`; 0010 (PASS-3): `PASS_IN`, `PASS_INSIDE`, `PASS_CANCELLED`, `NOT_A_PASS` (ENTRY), `PASS_OUT`, `PASS_OUT_FLAGGED` (EXIT), `PASS_OK` (CHECK), `PASS_EXPIRED` (ENTRY, CHECK), `PASS_NEEDS_NEW_APP` (EXIT, CHECK: an old app's endpoint was sent a pass) |
-| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED`; 0011 (PASS-2): `PASS_LINK_SENT`, `PASS_LINK_REVOKED`, `PASS_ONLINE_PAID`; 0012 (PASS-2b): `PASS_RECEIPT_EMAIL_RESENT`; 0013 (PASS-2c): `PASS_DESK_PAY_OPENED`, `PASS_DESK_PAY_STOPPED`, `PASS_PAYMENT_CHECK_ASKED`, `MAIL_TEST_SENT`; 0015 (TOUT-1): `TOUT_BATCH_STARTED`, `TOUT_BATCH_SIZE_CHANGED`, `TOUT_HANDED_OVER`, `TOUT_HANDED_OVER_UNDONE` |
+| `audit_action` | `CATEGORY_CREATED`, `CATEGORY_UPDATED`, `CATEGORY_PRICE_CHANGED`, `SETTINGS_CHANGED`, `GATE_CREATED`, `GATE_UPDATED`, `USER_CREATED`, `USER_UPDATED`, `USER_PASSWORD_RESET`, `USER_DELETED`, `TICKET_REPRINTED`, `PAYMENT_CASH_CONFIRMED`, `PAYMENT_CANCELLED`, `LOGIN_THROTTLED`, `PAYMENT_ATTENTION_HANDLED` (0008); 0009 (PASS-1): `CUSTOMER_CATEGORY_CREATED`, `CUSTOMER_CATEGORY_UPDATED`, `PASS_RECEIPT_UPLOADED`, `PASS_RECEIPT_VIEWED`, `PASS_CREATED`, `PASS_AMOUNT_SET`, `PASS_RENEWAL_OPENED`, `PASS_CASH_CONFIRMED`, `PASS_STICKER_PRINTED`, `PASS_CANCELLED`; 0010 (PASS-3): `PASS_VISIT_CLOSED`; 0011 (PASS-2): `PASS_LINK_SENT`, `PASS_LINK_REVOKED`, `PASS_ONLINE_PAID`; 0012 (PASS-2b): `PASS_RECEIPT_EMAIL_RESENT`; 0013 (PASS-2c): `PASS_DESK_PAY_OPENED`, `PASS_DESK_PAY_STOPPED`, `PASS_PAYMENT_CHECK_ASKED`, `MAIL_TEST_SENT`; 0015 (TOUT-1): `TOUT_BATCH_STARTED`, `TOUT_BATCH_SIZE_CHANGED`, `TOUT_HANDED_OVER`, `TOUT_HANDED_OVER_UNDONE`; 0016 (TERM-1): `PAYMENT_TERMINAL_RESENT`, `GATE_TERMINAL_CHANGED`, `TERMINAL_SETTINGS_CHANGED` |
 | `pass_period_status` | `UNPAID`, `PAID`, `IMPORTED` (0009, PASS-1; IMPORTED is PASS-IMPORT's). A pass's state is derived: CANCELLED; UNPAID (no paid or imported period); ACTIVE (one covers today's Lagos date); else EXPIRED |
 | `pass_token_reason` | `FIRST_PAYMENT`, `IMPORT`, `REPLACED` (0009; REPLACED is refused by the database) |
 | `stored_file_kind` | `PASS_RECEIPT` (0009) |
@@ -91,6 +91,8 @@ One row per site. Edited in the Admin Portal; every change audited
 | tout_batch_size | integer | no | 0015, TOUT-1. default 50. `site_setting_tout_batch_size_check`: 1–1000. The cap offered for Tout's NEXT batch (each batch keeps its own size) |
 | tout_warn_left | integer | no | 0015. default 10. `site_setting_tout_warn_left_check`: 0–1000. The Tout page warns when the running balance is this many slots or fewer. A banner on the admin page only: it never stops a payment |
 | tout_include_pass_cash | boolean | no | 0015. default false. **Unused since TOUT-3** (pass cash is never counted for Tout; the API refuses the setting). Kept, no migration |
+| terminal_payments_enabled | boolean | no | 0016, TERM-1. default false. The switch for NEW card terminal payments; a payment already sent is settled whatever it says. `site_setting_terminal_check`: on only with a customer code |
+| terminal_customer_code | text | yes | 0016. Paystack's code of the one walk-in customer every request is made for; not a secret. `site_setting_terminal_check`: `^CUS_[A-Za-z0-9]{1,60}$` |
 | updated_at | timestamptz | no | |
 
 There is no validity setting: a ticket is valid on its day of issue
@@ -108,6 +110,8 @@ An entry gate, a payment booth or an exit gate. The table keeps the name
 | code | text | no | UNIQUE (site_id, code). `gate_code_check`: `^[A-Z][A-Z0-9_]{0,31}$`. Never changes |
 | name | text | no | |
 | direction | gate_direction | no | `ENTRY`, `EXIT` or `BOOTH`. Never changes: operators are assigned by it |
+| card_terminal_id | text | yes | 0016, TERM-1. The booth's Paystack terminal. UNIQUE (site_id, card_terminal_id). `gate_card_terminal_check`: a BOOTH only, `^[A-Za-z0-9_-]{1,40}$` |
+| card_terminal_name | text | yes | 0016. The name Paystack gives it. `gate_card_terminal_check`: 1–100 characters, only with an id |
 | is_active | boolean | no | default true |
 | created_at, updated_at | timestamptz | no | |
 
@@ -233,11 +237,15 @@ period. Exactly one subject (`payment_one_subject_check`).
 | status | payment_status | no | default PENDING |
 | provider | payment_provider | yes | PAY-2. Card only: the gateway the payment was started with (PAYMENT_PROVIDER at that moment). `payment_provider_iff_not_cash` (0008; was `payment_provider_iff_card`): set if and only if the method is not CASH. Never changes (`payment_guard`). Every confirmation goes through it |
 | authorization_url, access_code | text | yes | Card only: the gateway's checkout (Paystack's, or Monnify's `checkoutUrl`); `access_code` is Paystack's only. Returned to the operator only while PENDING. Never logged |
-| gateway_reference | text | yes | PAY-2. Monnify only: its `transactionReference`. Reconciliation only; never a credential, never in a QR. May be set once, then never changes (`payment_guard`) |
-| gateway_event | jsonb | yes | PAY-2. Monnify only: its last verified answer, allow-listed fields only (`paymentStatus`, `amountPaid`, `totalPayable`, `paymentReference`, `transactionReference`, `paidOn`, `paymentMethod`, `currency`); never card details. Never logged |
+| gateway_reference | text | yes | PAY-2. Monnify: its `transactionReference`. 0016 (TERM-1), a terminal payment: Paystack's request code (`PRQ_…`), UNIQUE among them (`payment_terminal_request_key`). Reconciliation only; never a credential, never in a QR. May be set once, then never changes (`payment_guard`) |
+| gateway_event | jsonb | yes | PAY-2. Monnify, and 0016 a terminal payment (`id`, `request_code`, `status`, `paid`, `paid_at`, `amount`, `pending_amount`, `amount_paid`, `currency`, `domain`, and the settlement's `qrpark_confirmed_by` when it confirms; never the offline reference or the customer). For Monnify: its last verified answer, allow-listed fields only (`paymentStatus`, `amountPaid`, `totalPayable`, `paymentReference`, `transactionReference`, `paidOn`, `paymentMethod`, `currency`); never card details. Never logged |
 | paystack_event | jsonb | yes | Paystack only: the last verified Paystack payload, with `authorization.authorization_code` removed. PASS-2c: for a pass payment the settlement adds `qrpark_confirmed_by: "verify"` when it confirms it from Paystack's verify answer (a key Paystack never sends; one arriving in an answer is dropped first). Never logged |
 | paid_at | timestamptz | yes | Backend time when SUCCESS was recorded. `payment_paid_at_iff_success_check`: set if and only if SUCCESS |
 | paystack_paid_at | timestamptz | yes | Card only: Paystack's own paid time. Reconciliation only, never used for validity |
+| terminal_id, terminal_mode | text | yes | 0016, TERM-1. Set if and only if the provider is PAYSTACK_TERMINAL (`payment_terminal_columns_check`): the terminal it was sent to, and `test` or `live`. Never change (`payment_terminal_guard`) |
+| terminal_request_id, terminal_offline_ref | text | yes | 0016. The request's id and offline reference: set together with `gateway_reference` (`payment_terminal_request_check`), then never change. The offline reference is never shown, returned or logged |
+| terminal_pushed_at | timestamptz | yes | 0016. Written just BEFORE the (last) push is sent; never cleared. NULL: nobody can have been asked to pay. Needs the request (`payment_terminal_push_check`) |
+| terminal_event_id, terminal_delivered_at | text, timestamptz | yes | 0016. Paystack's id of the last push, and when the terminal had it. Only after a push |
 | attention_reason | payment_attention_reason | yes | 0008, TRANSFER-1. Set when Monnify reports money we did not accept (from a verify answer, or a signed REJECTED_PAYMENT webhook). Monnify payments only, never on SUCCESS or DUPLICATE, so never revenue; a marked payment is never settled. Never removed |
 | attention_at | timestamptz | yes | 0008. Backend time the mark was written; set if and only if `attention_reason` |
 | attention_amount_paid_kobo | integer | yes | 0008. What Monnify said it received, in kobo (≥ 0), when it said. Never revenue |
@@ -249,6 +257,8 @@ Rules:
 - `payment_one_success_per_ticket`: `UNIQUE (ticket_id) WHERE status = 'SUCCESS'`.
 - `payment_one_pending_per_ticket`: `UNIQUE (ticket_id) WHERE status = 'PENDING'`.
 - `payment_one_pending_per_operator` (from 0001; rebuilt in 0009): `UNIQUE (operator_id) WHERE status = 'PENDING' AND ticket_id IS NOT NULL`: ticket payments only, so an admin's pass payments never block anyone.
+- `payment_one_pending_per_terminal` (0016): `UNIQUE (terminal_id) WHERE status = 'PENDING' AND terminal_id IS NOT NULL`: one waiting payment per card terminal.
+- `payment_terminal_guard` (0016, BEFORE INSERT OR UPDATE): a terminal payment starts PENDING, and becomes SUCCESS or DUPLICATE only with `gateway_event` holding Paystack's verify answer for its own request, marked by the settlement: `qrpark_confirmed_by` = `verify`, `request_code` and `id` its own, `paid` true, `status` success, `amount` exactly its kobo (a number, not text), `currency` NGN, `domain` its mode. A payment of another kind has none of the terminal columns.
 - `payment_one_success_per_pass_period`, `payment_one_pending_per_pass_period` (0009): `UNIQUE (pass_period_id) WHERE status = 'SUCCESS'` / `'PENDING'`.
 - `payment_one_subject_check` (0009): exactly one of `ticket_id`, `pass_period_id`. `payment_gate_iff_ticket_check`: a booth if and only if a ticket.
 - `payment_pass_insert_guard` (0009, BEFORE INSERT): a pass payment is taken by an ADMIN, for an UNPAID period of a pass of the same site that is not cancelled.
@@ -259,15 +269,17 @@ Rules:
   no Paystack field, and (0007) no `provider`, `gateway_reference` or `gateway_event`.
 - `payment_duplicate_check` (0007, widened in 0008): DUPLICATE is a CARD or
   TRANSFER status and keeps the stored answer of the payment's OWN gateway:
-  `paystack_event` for PAYSTACK, `gateway_event` for MONNIFY.
+  `paystack_event` for PAYSTACK, `gateway_event` for MONNIFY. 0016: TERMINAL too,
+  with `gateway_event`.
 - `payment_provider_iff_not_cash` (0008, replacing 0007's `payment_provider_iff_card`):
   `provider` is set if and only if the method is not CASH.
 - `payment_method_provider_check` (0008): ONLINE and TRANSFER only on MONNIFY;
   a PAYSTACK payment is CARD. 0013: a PAYSTACK **pass** payment may be ONLINE
   (until confirmed) and TRANSFER too; a PAYSTACK ticket payment stays CARD.
+  0016: TERMINAL if and only if PAYSTACK_TERMINAL.
 - `payment_online_unconfirmed_check` (0008): ONLINE is never SUCCESS or DUPLICATE.
   `payment_transfer_confirmed_check` (0008): TRANSFER only as SUCCESS or DUPLICATE.
-- `payment_attention_check` (0008): reason and time together; MONNIFY only (0013: or a PAYSTACK pass payment);
+- `payment_attention_check` (0008): reason and time together; MONNIFY only (0013: or a PAYSTACK pass payment; 0016: or a terminal payment);
   never on SUCCESS or DUPLICATE; the amount only with a reason, ≥ 0; handled
   time and admin together, only on a marked payment; a note only once handled.
 - `payment_provider_answer_check`, `payment_provider_gateway_check` (0007):
@@ -636,3 +648,4 @@ Indexes: `(site_id, occurred_at)`, `(site_id, target_type, target_id)`.
 | `0013_pass_desk_pay` | PASS-2c | Pay at the desk, Paystack pass payments, the test email. `pass_pay_link_revoke_reason` gains CHECKOUT_STOPPED (`pass_pay_link_revoked_check` re-added: it needs `revoked_by`); new enum `pass_pay_link_via` (EMAIL, DESK) and `pass_pay_link.via` (default EMAIL; `pass_pay_link_guard` replaced so it never changes); `email_kind` MAIL_TEST, `email_message.pass_id` nullable with `email_message_test_kind_check` (no pass exactly for MAIL_TEST) and `email_message_test_bare_check` (a test email has no link or payment); `audit_action` PASS_DESK_PAY_OPENED, PASS_DESK_PAY_STOPPED, PASS_PAYMENT_CHECK_ASKED, MAIL_TEST_SENT. For PAYSTACK **pass** payments only: `payment_method_provider_check` allows ONLINE and TRANSFER (a Paystack ticket payment stays CARD), `payment_attention_check` allows the attention list, `payment_guard` lets the method change once when its gateway confirms it, and `payment_pass_online_guard` needs the payment's own gateway's stored answer (`gateway_event` for Monnify, `paystack_event` with the settlement's `qrpark_confirmed_by = verify` mark for Paystack). New values are compared as text. Adds only: existing rows meet every new rule unchanged |
 | `0014_pass_reminder` | PASS-4 | The renewal reminder. `email_kind` PASS_REMINDER; `email_message.pass_period_id` with `email_message_pass_period_id_key` (one reminder per period), `pass_period_id_pass_id_key` and the key `email_message_pass_period_id_pass_id_fkey` (a period of the same pass); `email_message_reminder_kind_check`; `pass_reminder_due(end_date, at)`; `email_message_guard` widened (a reminder only for a PAID or IMPORTED period of a pass not cancelled; the period never changes; a reminder never returns to SENDING). Adds only |
 | `0015_tout_batches` | TOUT-1 | Tout's batches of cash slots. `site_setting.tout_batch_size` (default 50), `tout_warn_left` (default 10), `tout_include_pass_cash` (default false) with their checks; table `tout_batch` with `tout_batch_site_id_seq_key`, the key, `tout_batch_seq_check`, `tout_batch_size_check`, `tout_batch_idempotency_key_check`, `tout_batch_mark_check` and `tout_batch_guard`; `audit_action` TOUT_BATCH_STARTED, TOUT_BATCH_SIZE_CHANGED, TOUT_HANDED_OVER, TOUT_HANDED_OVER_UNDONE; `payment_cash_paid_idx`. Touches no payment, ticket or pass rule. Adds only: existing rows unchanged (the site_setting row takes the defaults) |
+| `0016_card_terminal` | TERM-1 | Card payment on the Paystack terminal. `payment_method` TERMINAL, `payment_provider` PAYSTACK_TERMINAL, `audit_action` PAYMENT_TERMINAL_RESENT, GATE_TERMINAL_CHANGED, TERMINAL_SETTINGS_CHANGED; `site_setting.terminal_payments_enabled` (default false), `terminal_customer_code` (`site_setting_terminal_check`); `gate.card_terminal_id`, `card_terminal_name` (`gate_card_terminal_check`, `gate_site_id_card_terminal_id_key`); seven `payment.terminal_*` columns with `payment_terminal_columns_check`, `payment_terminal_request_check`, `payment_terminal_push_check`, `payment_terminal_request_key`, `payment_one_pending_per_terminal` and the trigger `payment_terminal_guard`; `payment_method_provider_check`, `payment_duplicate_check` and `payment_attention_check` re-added, wider for terminal payments only. New values are compared as text. Adds only: every existing row meets every rule unchanged |

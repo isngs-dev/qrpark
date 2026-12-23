@@ -18,6 +18,11 @@ import { MonnifyGateway } from '../monnify/monnify.gateway';
  * (current()), as a ticket's does; PASS-2a's "always Monnify" is gone.
  */
 
+/**
+ * TERM-1: card terminal payments (PAYSTACK_TERMINAL) are a second way to pay,
+ * never the value of PAYMENT_PROVIDER: the setting stays paystack or monnify.
+ */
+
 /** The value the server runs with. Anything but paystack or monnify stops the server from starting. */
 export function paymentProviderSetting(raw: string | undefined): PaymentProvider {
   const value = (raw ?? '').trim().toLowerCase();
@@ -67,6 +72,13 @@ export interface CardGateway {
   verify(reference: string): Promise<GatewayVerifyResult>;
 }
 
+const TERMINAL_NOT_CONFIGURED: CardGateway = {
+  provider: 'PAYSTACK_TERMINAL',
+  isConfigured: () => false,
+  initialize: async () => ({ outcome: 'refused', checkoutUrl: null, accessCode: null, gatewayReference: null, message: 'not configured' }),
+  verify: async () => ({ kind: 'unknown', data: null, message: 'not configured' }),
+};
+
 @Injectable()
 export class GatewayRegistry {
   constructor(
@@ -90,6 +102,10 @@ export class GatewayRegistry {
 
   private of(provider: PaymentProvider): CardGateway {
     if (provider === 'MONNIFY') return this.monnify;
+    // TERM-1: E-Parking Solution's Paystack business, another key. NEVER the checkout gateway below,
+    // which would ask the wrong business. Until its own gateway is wired it is not configured, and a
+    // payment of an unconfigured gateway stays as it is (SettlementService.gatewayOf).
+    if (provider === 'PAYSTACK_TERMINAL') return TERMINAL_NOT_CONFIGURED;
     // Paystack's own class is unchanged; this maps its answers to the shared shape.
     const paystack = this.paystack;
     return {

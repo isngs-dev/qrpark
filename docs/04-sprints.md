@@ -259,7 +259,19 @@ EXIT-LABEL (an APK in every flavour).
 
 ---
 
-## Sprint 7 — Paystack Terminal (M960) — blocked
+## Sprint 7 — Paystack Terminal (M960) — replaced by TERM-1
 
-Starts only after Paystack answers the open questions (integration method,
-debug device, app review, printing and scanning access).
+**TERM-1 — card payment on the booth's Paystack terminal** (approved
+2026-12-23; the server pushes a payment request with Paystack's Terminal API).
+Built behind a switch that is OFF by default, one step at a time, each reviewed
+before the next:
+
+1. Rules in CLAUDE.md, migration 0016, verdict rules and settlement.
+2. Terminal gateway, its key and mode, endpoints and the sweep, with a fake
+   terminal gateway in the tests.
+3. Admin Portal: the booth's terminal, the switch, the LIVE bar, reports.
+4. Booth app: "Card on terminal", the waiting screen, Send again; a new APK.
+
+The first real payment only with the owner's written go. How Paystack answers
+after a decline or a cancel is not known: until it is, an answer we do not
+understand changes nothing.

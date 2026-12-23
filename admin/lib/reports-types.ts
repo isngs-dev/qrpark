@@ -309,4 +309,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   TOUT_BATCH_SIZE_CHANGED: 'Tout batch size corrected',
   TOUT_HANDED_OVER: 'Cash handed over to Tout (marked)',
   TOUT_HANDED_OVER_UNDONE: 'Cash handed over to Tout: mark undone',
+  // TERM-1: card payment on the Paystack terminal at a booth.
+  PAYMENT_TERMINAL_RESENT: 'Payment sent to the card terminal again',
+  GATE_TERMINAL_CHANGED: 'Card terminal of a booth changed',
+  TERMINAL_SETTINGS_CHANGED: 'Card terminal payments: settings changed',
 };

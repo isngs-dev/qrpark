@@ -5,8 +5,9 @@ import { SiteService } from '../site.service';
 import { GatewayRegistry } from '../gateways/payment-gateway';
 import { amountMatches, paystackPaidAt, windowExpired } from '../paystack/verdicts';
 import { ATTENTION_TEXT, monnifyAttention, monnifyConfirmedMethod, monnifyPaid, monnifyStorable } from '../monnify/verdicts';
-import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES, PASS_ONLINE_WINDOW_MINUTES, PAYSTACK_PASS_LATE_HOURS } from '../jobs/verify-schedule';
+import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES, PASS_ONLINE_WINDOW_MINUTES, PAYSTACK_PASS_LATE_HOURS, TERMINAL_LATE_HOURS } from '../jobs/verify-schedule';
 import { paystackPassAttention, paystackPassMethod, paystackPassPaid } from '../paystack/pass-verdicts';
+import { terminalAttention, terminalKind, terminalPaid, terminalStorable } from '../paystack/terminal-verdicts';
 import { AuditService } from '../audit/audit.service';
 import { ReceiptMailService } from '../mail/receipt-mail.service';
 import { markPassPeriodPaid } from '../passes/pass-paid';
@@ -29,6 +30,12 @@ import { markPassPeriodPaid } from '../passes/pass-paid';
  * through GatewayRegistry.forPayment), never from the current setting. An
  * answer from one gateway never settles a payment of the other; a gateway
  * whose keys are missing leaves its payments PENDING, never PAID.
+ *
+ * TERM-1: a card terminal payment (provider PAYSTACK_TERMINAL) settles ONLY
+ * from its own verify answer (paystack/terminal-verdicts.ts), and the database
+ * refuses anything else (0016, payment_terminal_guard). The terminal's screen,
+ * its receipt and an operator's word are never proof. An answer we do not
+ * recognise changes nothing.
  */
 
 export type SettleResult =
@@ -48,7 +55,7 @@ export type SettleResult =
 type AttentionWrite = { reason: NonNullable<Payment['attentionReason']>; amountPaidKobo: number | null };
 
 /** The gateway's answer, judged: settle with this method, or stop with this result. */
-type Verdict = { ok: true; method: 'CARD' | 'TRANSFER' } | { ok: false; result: SettleResult };
+type Verdict = { ok: true; method: 'CARD' | 'TRANSFER' | 'TERMINAL' } | { ok: false; result: SettleResult };
 
 /**
  * PASS-2: the payments the gateway paths (verify, late check, sweep,
@@ -59,16 +66,19 @@ type Verdict = { ok: true; method: 'CARD' | 'TRANSFER' } | { ok: false; result: 
  */
 export const GATEWAY_PAYMENTS = { OR: [{ ticketId: { not: null } }, { passPeriodId: { not: null }, provider: { not: null } }] };
 
-/** PASS-2c: the attention list takes Monnify payments, and Paystack PASS payments (the database says the same: 0013). */
-const ATTENTION_PAYMENTS = { OR: [{ provider: 'MONNIFY' as const }, { provider: 'PAYSTACK' as const, passPeriodId: { not: null } }] };
+/** PASS-2c: the attention list takes Monnify payments, and Paystack PASS payments (the database says the same: 0013); TERM-1: and terminal payments (0016). */
+const ATTENTION_PAYMENTS = { OR: [{ provider: 'MONNIFY' as const }, { provider: 'PAYSTACK_TERMINAL' as const }, { provider: 'PAYSTACK' as const, passPeriodId: { not: null } }] };
 
 /** The attention text in the log, naming the payment's own gateway. */
 function attentionText(reason: keyof typeof ATTENTION_TEXT, provider: PaymentProvider | null): string {
   const text = ATTENTION_TEXT[reason];
+  if (provider === 'PAYSTACK_TERMINAL') return text.replace(/Monnify/g, gatewayName(provider));
   return provider === 'PAYSTACK' ? text.replace(/Monnify/g, 'Paystack').replace(/the ticket fee/g, 'the amount due') : text;
 }
 
-const gatewayName = (provider: PaymentProvider | null) => (provider === 'MONNIFY' ? 'Monnify' : 'Paystack');
+/** The gateway as a person looks it up. TERM-1: the terminals are E-Parking Solution's, another Paystack business. */
+const gatewayName = (provider: PaymentProvider | null) =>
+  provider === 'MONNIFY' ? 'Monnify' : provider === 'PAYSTACK_TERMINAL' ? 'E-Parking Solution Paystack' : 'Paystack';
 
 /**
  * PASS-2c: the mark the settlement adds to Paystack's stored answer when a PASS payment is confirmed
@@ -77,6 +87,11 @@ const gatewayName = (provider: PaymentProvider | null) => (provider === 'MONNIFY
  * before PASS-2c, after a code-only rollback) cannot settle one.
  */
 export const PASS_VERIFY_MARK = 'qrpark_confirmed_by';
+
+/** TERM-1: a terminal answer as stored; only a CONFIRMING one carries the mark the database asks for (0016). */
+function terminalAnswer(data: Record<string, unknown>, confirmed: boolean): Prisma.InputJsonValue {
+  return { ...terminalStorable(data), ...(confirmed ? { [PASS_VERIFY_MARK]: 'verify' } : {}) } as Prisma.InputJsonValue;
+}
 
 /** What is kept of Paystack's payload. The reusable card authorization code is dropped. */
 function storable(payload: Record<string, unknown>): Prisma.InputJsonValue {
@@ -100,6 +115,8 @@ export class SettlementService {
 
   /** The gateway's answer as stored on the payment: each provider into its own columns. */
   private answerColumns(provider: PaymentProvider, data: Record<string, unknown>) {
+    // TERM-1: reached only after judge() accepted a verify answer.
+    if (provider === 'PAYSTACK_TERMINAL') return { gatewayEvent: terminalAnswer(data, true) };
     return provider === 'MONNIFY'
       ? { gatewayEvent: monnifyStorable(data) as Prisma.InputJsonValue }
       : { paystackPaidAt: paystackPaidAt(data), paystackEvent: storable(data) };
@@ -181,7 +198,7 @@ export class SettlementService {
             data: { status: 'DUPLICATE', method, ...this.answerColumns(provider, data) },
           });
           // Names the payment's own gateway: a Monnify duplicate is refunded in Monnify's dashboard.
-          const gateway = payment.provider === 'MONNIFY' ? 'Monnify' : 'Paystack';
+          const gateway = gatewayName(payment.provider);
           this.logger.error(
             `DOUBLE_PAYMENT for ${reference} via ${source}: ${gateway} confirmed a payment for ticket ` +
               `${ticket.ticket_number}, which was already paid. Recorded as DUPLICATE; refund it in the ${gateway} dashboard.`,
@@ -204,7 +221,7 @@ export class SettlementService {
           );
         } else if (status !== 'PENDING') {
           this.logger.warn(
-            `LATE_SUCCESS for ${reference} via ${source}: Paystack confirmed a payment marked ${status}. Ticket PAID.`,
+            `LATE_SUCCESS for ${reference} via ${source}: ${gatewayName(provider)} confirmed a payment marked ${status}. Ticket PAID.`,
           );
         }
         this.logger.log(`Payment ${reference} SUCCESS (${method}) via ${source}; ticket ${ticket.ticket_number} PAID`);
@@ -243,9 +260,11 @@ export class SettlementService {
     }
     // PASS-2c: a PASS payment settles only from its gateway's verify answer, whatever the gateway.
     const isPass = payment.passPeriodId !== null;
-    if ((provider === 'MONNIFY' || isPass) && source !== 'verify') {
+    // TERM-1: nor does a terminal payment settle from anything but its verify answer.
+    const isTerminal = provider === 'PAYSTACK_TERMINAL';
+    if ((provider === 'MONNIFY' || isPass || isTerminal) && source !== 'verify') {
       this.logger.error(
-        `WRONG_SOURCE for ${reference}: a ${isPass ? 'pass' : 'Monnify'} payment settles only from its verify answer. Ignored.`,
+        `WRONG_SOURCE for ${reference}: a ${isPass ? 'pass' : isTerminal ? 'terminal' : 'Monnify'} payment settles only from its verify answer. Ignored.`,
       );
       return { ok: false, result: 'wrong-source' };
     }
@@ -257,10 +276,12 @@ export class SettlementService {
       return { ok: false, result: 'attention' };
     }
     // PASS-2c: a Paystack PASS payment has its own rule (pass-verdicts.ts); a Paystack ticket keeps amountMatches.
-    const confirmed =
-      provider === 'MONNIFY' ? monnifyPaid(payment, data) : isPass ? paystackPassPaid(payment, data) : amountMatches(payment, data);
+    // TERM-1: a terminal payment has its own too (terminal-verdicts.ts).
+    const confirmed = isTerminal
+      ? terminalPaid(payment, data)
+      : provider === 'MONNIFY' ? monnifyPaid(payment, data) : isPass ? paystackPassPaid(payment, data) : amountMatches(payment, data);
     if (!confirmed) {
-      const flagged = provider === 'MONNIFY' ? monnifyAttention(payment, data) : isPass ? paystackPassAttention(payment, data) : null;
+      const flagged = isTerminal ? terminalAttention(payment, data) : provider === 'MONNIFY' ? monnifyAttention(payment, data) : isPass ? paystackPassAttention(payment, data) : null;
       if (flagged) await this.writeAttention(tx, payment, flagged);
     }
     if (!confirmed) {
@@ -270,6 +291,8 @@ export class SettlementService {
       );
       return { ok: false, result: 'amount-mismatch' };
     }
+    // TERM-1: whatever the customer used on the terminal (card, transfer, USSD) is "Paid on terminal" (owner, O2).
+    if (isTerminal) return { ok: true, method: 'TERMINAL' };
     // TRANSFER-1: the method from Monnify's own answer; one we did not offer is never PAID.
     let method: 'CARD' | 'TRANSFER' = 'CARD';
     if (provider === 'MONNIFY') {
@@ -414,10 +437,11 @@ export class SettlementService {
     if (!data) return;
     const siteId = await this.site.getId();
     // PASS-2c: Paystack answers are flagged only for a PASS payment (a ticket's are logged, as before).
-    const where = provider === 'MONNIFY' ? { siteId, reference, provider, ...GATEWAY_PAYMENTS } : { siteId, reference, provider, passPeriodId: { not: null } };
+    const where = provider === 'MONNIFY' || provider === 'PAYSTACK_TERMINAL' ? { siteId, reference, provider, ...GATEWAY_PAYMENTS } : { siteId, reference, provider, passPeriodId: { not: null } };
     const payment = await this.prisma.payment.findFirst({ where });
     if (!payment || payment.status === 'SUCCESS' || payment.status === 'DUPLICATE') return;
-    const flag = provider === 'MONNIFY' ? monnifyAttention(payment, data) : paystackPassAttention(payment, data);
+    const flag =
+      provider === 'PAYSTACK_TERMINAL' ? terminalAttention(payment, data) : provider === 'MONNIFY' ? monnifyAttention(payment, data) : paystackPassAttention(payment, data);
     if (flag) await this.writeAttention(this.prisma, payment, flag);
   }
 
@@ -441,7 +465,7 @@ export class SettlementService {
   /** The payment's gateway says the charge failed. Only a PENDING payment of THAT gateway moves; SUCCESS is final. */
   async markFailed(reference: string, data: Record<string, unknown>, provider: PaymentProvider = 'PAYSTACK'): Promise<boolean> {
     const siteId = await this.site.getId();
-    const stored = provider === 'MONNIFY' ? { gatewayEvent: monnifyStorable(data) as Prisma.InputJsonValue } : { paystackEvent: storable(data) };
+    const stored = provider === 'PAYSTACK_TERMINAL' ? { gatewayEvent: terminalAnswer(data, false) } : provider === 'MONNIFY' ? { gatewayEvent: monnifyStorable(data) as Prisma.InputJsonValue } : { paystackEvent: storable(data) };
     const { count } = await this.prisma.payment.updateMany({
       where: { siteId, reference, status: 'PENDING', provider, ...GATEWAY_PAYMENTS },
       data: { status: 'FAILED', ...stored },
@@ -451,7 +475,7 @@ export class SettlementService {
   }
 
   /** The payment's own gateway, or null (logged ERROR) when its keys are not configured: then nothing changes. */
-  private gatewayOf(payment: { provider: PaymentProvider | null; reference: string }) {
+  private gatewayOf(payment: Payment) {
     if (payment.provider === null) return null;
     const gateway = this.gateways.forPayment(payment);
     if (!gateway.isConfigured()) {
@@ -479,6 +503,8 @@ export class SettlementService {
     // PASS-2: ticket payments and pass link payments (Monnify).
     const payment = await this.prisma.payment.findFirst({ where: { siteId, reference, ...GATEWAY_PAYMENTS } });
     if (!payment || payment.status !== 'PENDING') return;
+
+    if (payment.provider === 'PAYSTACK_TERMINAL') return this.verifyTerminal(siteId, payment);
 
     const gateway = this.gatewayOf(payment);
     if (!gateway) return;
@@ -508,6 +534,58 @@ export class SettlementService {
   }
 
   /**
+   * TERM-1: a PENDING card terminal payment, asked with its own request code.
+   *
+   *   never pushed            nobody was asked to pay: ABANDONED at the window,
+   *                           without asking anyone; before it, nothing
+   *   paid, exactly           settle (SUCCESS, ticket PAID)
+   *   paid, not exactly       attention list; ABANDONED at the window, so the
+   *                           ticket, the operator and the terminal are free
+   *   failed                  FAILED (still re-checked, verifyEnded)
+   *   pending                 ABANDONED once past the window (still re-checked)
+   *   anything else, 404 or   NOTHING, whatever the window says: a bad key or
+   *   no answer               an archived request never ends a payment
+   *
+   * The answer itself is judged here (terminalKind); the gateway's own summary
+   * of it is not used.
+   */
+  private async verifyTerminal(siteId: string, payment: Payment): Promise<void> {
+    const { id, reference } = payment;
+    const minutes = await this.windowMinutes(siteId, payment.provider);
+    const over = windowExpired(payment.createdAt, new Date(), minutes);
+    if (payment.terminalPushedAt === null) {
+      if (over) await this.abandonUnpushed(id, reference);
+      return;
+    }
+    const gateway = this.gatewayOf(payment);
+    if (!gateway) return;
+    const answer = await gateway.verify(reference);
+    const data = answer.data;
+    const kind = data ? terminalKind(payment, data) : 'unknown';
+    await this.noteAttention(reference, gateway.provider, data);
+    if (data && kind === 'success') {
+      const result = await this.settleSuccess(reference, data, 'verify', gateway.provider);
+      if (result !== 'attention' && result !== 'amount-mismatch') return;
+    } else if (data && kind === 'failed') {
+      await this.markFailed(reference, data, gateway.provider);
+      return;
+    } else if (kind !== 'pending') {
+      this.logger.error(`TERMINAL_UNKNOWN for ${reference}: Paystack's answer was not understood or did not come. Nothing changed; asked again later.`);
+      return;
+    }
+    if (over) await this.abandon(id, reference, `not paid on the terminal within ${minutes} minutes`);
+  }
+
+  /** Only while still never pushed: a push recorded meanwhile wins. */
+  private async abandonUnpushed(paymentId: string, reference: string): Promise<void> {
+    const { count } = await this.prisma.payment.updateMany({
+      where: { id: paymentId, status: 'PENDING', terminalPushedAt: null },
+      data: { status: 'ABANDONED' },
+    });
+    if (count === 1) this.logger.log(`Payment ${reference} ABANDONED: never sent to the terminal`);
+  }
+
+  /**
    * T8: a CARD (or, TRANSFER-1, an ONLINE) payment that already ENDED (ABANDONED or FAILED), asked again
    * within LATE_CHECK_MINUTES of ending (its updated_at, on the database
    * clock: every status change writes it, and nothing else touches an ended
@@ -520,24 +598,30 @@ export class SettlementService {
     // PAY-2 (condition B): a Monnify checkout lives 40 minutes, longer than a
     // short window plus LATE_CHECK_MINUTES, so a Monnify payment is also
     // late-checked until MONNIFY_LATE_UNTIL_MINUTES after it was created.
-    const [found] = await this.prisma.$queryRaw<Array<{ recent: boolean; provider: PaymentProvider | null }>>`
+    const [found] = await this.prisma.$queryRaw<Array<{ recent: boolean; id: string }>>`
       SELECT (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
               OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int))
               -- PASS-2c: a Paystack pass payment's transfer account may live up to 8 hours.
               OR (provider = 'PAYSTACK' AND pass_period_id IS NOT NULL
-                  AND created_at >= now() - make_interval(hours => ${PAYSTACK_PASS_LATE_HOURS}::int))) AS recent,
-             provider
+                  AND created_at >= now() - make_interval(hours => ${PAYSTACK_PASS_LATE_HOURS}::int))
+              -- TERM-1: how long a pushed request stays payable is not documented.
+              OR (terminal_pushed_at IS NOT NULL
+                  AND updated_at >= now() - make_interval(hours => ${TERMINAL_LATE_HOURS}::int))) AS recent,
+             id::text AS id
         FROM payment
        WHERE site_id = ${siteId}::uuid AND reference = ${reference}
-         AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')
+         AND (method::text IN ('CARD', 'ONLINE') OR terminal_pushed_at IS NOT NULL) AND status IN ('ABANDONED', 'FAILED')
          AND (ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider IS NOT NULL))`;
     if (!found || !found.recent) return;
 
-    const gateway = this.gatewayOf({ provider: found.provider, reference });
+    const payment = await this.prisma.payment.findUniqueOrThrow({ where: { id: found.id } });
+    const gateway = this.gatewayOf(payment);
     if (!gateway) return;
     const answer = await gateway.verify(reference);
     await this.noteAttention(reference, gateway.provider, answer.data);
-    if (answer.kind === 'success' && answer.data) {
+    // TERM-1: a terminal answer is judged here, as in verifyTerminal.
+    const paid = payment.provider === 'PAYSTACK_TERMINAL' ? !!answer.data && terminalKind(payment, answer.data) === 'success' : answer.kind === 'success';
+    if (paid && answer.data) {
       await this.settleSuccess(reference, answer.data, 'verify', gateway.provider);
     }
   }

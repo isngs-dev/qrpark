@@ -158,7 +158,7 @@ const OFFERED: Record<string, 'CARD' | 'TRANSFER'> = { CARD: 'CARD', ACCOUNT_TRA
  * TRANSFER-1 as CARD was offered card only.
  */
 export function monnifyConfirmedMethod(
-  started: 'ONLINE' | 'CARD' | 'TRANSFER' | 'CASH',
+  started: 'ONLINE' | 'CARD' | 'TRANSFER' | 'CASH' | 'TERMINAL',
   answer: Record<string, unknown>,
 ): 'CARD' | 'TRANSFER' | null {
   const word = answer.paymentMethod;
@@ -186,7 +186,7 @@ export type AttentionReason = 'PART_PAYMENT' | 'OVER_PAYMENT' | 'AMOUNT_MISMATCH
  *   above zero
  */
 export function monnifyAttention(
-  payment: { reference: string; amountKobo: number; method: 'ONLINE' | 'CARD' | 'TRANSFER' | 'CASH' },
+  payment: { reference: string; amountKobo: number; method: 'ONLINE' | 'CARD' | 'TRANSFER' | 'CASH' | 'TERMINAL' },
   answer: Record<string, unknown>,
 ): { reason: AttentionReason; amountPaidKobo: number | null } | null {
   const paid = nairaToKobo(answer.amountPaid);

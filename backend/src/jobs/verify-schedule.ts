@@ -49,6 +49,16 @@ export const PASS_ONLINE_WINDOW_MINUTES = MONNIFY_LATE_UNTIL_MINUTES;
 export const PAYSTACK_PASS_LATE_HOURS = 8;
 export const PAYSTACK_PASS_RECHECK_MINUTES = 15;
 
+/**
+ * TERM-1: Paystack does not say how long a payment request pushed to the card
+ * terminal can still be paid, nor how to cancel one. So an ENDED terminal
+ * payment that was pushed is still verified for this long after it ended: at
+ * every sweep for LATE_CHECK_MINUTES, then once in each
+ * TERMINAL_RECHECK_MINUTES.
+ */
+export const TERMINAL_LATE_HOURS = 24;
+export const TERMINAL_RECHECK_MINUTES = 15;
+
 /** When Paystack did not answer the start: ask within seconds first. */
 export const UNKNOWN_START_VERIFY_MS = 3_000;
 

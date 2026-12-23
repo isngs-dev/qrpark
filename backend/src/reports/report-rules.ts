@@ -277,6 +277,10 @@ const AUDIT_FIELDS: Record<string, string[]> = {
   TOUT_BATCH_SIZE_CHANGED: ['seq', 'size'],
   TOUT_HANDED_OVER: ['seq', 'count', 'kobo'],
   TOUT_HANDED_OVER_UNDONE: ['seq', 'reason', 'count', 'kobo'],
+  // TERM-1: a terminal by its Paystack id; never a key, the offline reference or the customer code.
+  PAYMENT_TERMINAL_RESENT: ['ticketNumber', 'reference', 'terminalId'],
+  GATE_TERMINAL_CHANGED: ['code', 'terminalId', 'terminalName'],
+  TERMINAL_SETTINGS_CHANGED: ['terminalPaymentsEnabled', 'customerCodeChanged'],
 };
 
 export const AUDIT_ACTIONS = Object.keys(AUDIT_FIELDS);

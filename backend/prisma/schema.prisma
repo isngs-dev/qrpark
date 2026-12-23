@@ -58,6 +58,9 @@ enum PaymentMethod {
   ONLINE
   // A bank transfer Monnify confirmed (only ever SUCCESS or DUPLICATE).
   TRANSFER
+  // TERM-1 (0016): taken on the Paystack terminal at the booth, by whatever
+  // means Paystack's own app there offers (card, transfer, USSD).
+  TERMINAL
 
   @@map("payment_method")
 }
@@ -67,6 +70,9 @@ enum PaymentMethod {
 enum PaymentProvider {
   PAYSTACK
   MONNIFY
+  // TERM-1 (0016): E-Parking Solution's Paystack business, which owns the card
+  // terminals. Another business and another key than PAYSTACK.
+  PAYSTACK_TERMINAL
 
   @@map("payment_provider")
 }
@@ -264,6 +270,11 @@ enum AuditAction {
   TOUT_HANDED_OVER // cash handed over to Tout for a batch (the snapshot: payments, kobo)
   TOUT_HANDED_OVER_UNDONE // that mark undone, with a required reason
 
+  // TERM-1 (0016): card terminal payments
+  PAYMENT_TERMINAL_RESENT // the SAME request pushed to the terminal again
+  GATE_TERMINAL_CHANGED // a booth's card terminal set, changed or removed
+  TERMINAL_SETTINGS_CHANGED // terminal payments switched on or off, or the customer code changed
+
   @@map("audit_action")
 }
 
@@ -326,6 +337,11 @@ model SiteSetting {
   toutWarnLeft        Int     @default(10) @map("tout_warn_left")
   toutIncludePassCash Boolean @default(false) @map("tout_include_pass_cash")
 
+  // TERM-1 (0016): the switch for NEW card terminal payments (off by default; it needs the customer
+  // code), and Paystack's code of the one walk-in customer (CUS_..., not a secret).
+  terminalPaymentsEnabled Boolean @default(false) @map("terminal_payments_enabled")
+  terminalCustomerCode    String? @map("terminal_customer_code")
+
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("site_setting")
@@ -346,6 +362,11 @@ model Gate {
   direction GateDirection // the kind; never changes: operators are assigned by it
   isActive  Boolean       @default(true) @map("is_active")
 
+  // TERM-1 (0016): a BOOTH's card terminal, as Paystack knows it, and the name Paystack gives it
+  // (shown to the operator). Data set by the admin, never in code.
+  cardTerminalId   String? @map("card_terminal_id")
+  cardTerminalName String? @map("card_terminal_name")
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -358,6 +379,7 @@ model Gate {
   passExits        PassVisit[] @relation("PassVisitExitGate")
 
   @@unique([siteId, code])
+  @@unique([siteId, cardTerminalId])
   // PASS-2 (item 13c): target of pass_visit's (gate, site) keys, so a visit's gate is of the visit's site.
   @@unique([id, siteId])
   @@map("gate")
@@ -711,6 +733,8 @@ model Payment {
   provider         PaymentProvider?
   // Monnify only: its transactionReference (set once) and its last verified
   // answer, allow-listed fields only (no card details).
+  // TERM-1: for a card terminal payment, Paystack's request code (PRQ_..., set
+  // once, before the push) and its last verify answer, allow-listed fields only.
   gatewayReference String?          @map("gateway_reference")
   gatewayEvent     Json?            @map("gateway_event")
 
@@ -723,6 +747,20 @@ model Payment {
   attentionResolvedById   String?                 @map("attention_resolved_by") @db.Uuid
   attentionResolvedBy     AppUser?                @relation("PaymentAttentionResolvedBy", fields: [attentionResolvedById], references: [id], onDelete: Restrict)
   attentionNote           String?                 @map("attention_note")
+
+  // TERM-1 (0016). Card terminal payments only (payment_terminal_*_check).
+  // The terminal it was sent to and the mode it was made in ('test' or 'live'):
+  // never change. The request's id and offline reference: set once, together
+  // with the code. The offline reference is never shown, returned or logged.
+  terminalId          String?   @map("terminal_id")
+  terminalMode        String?   @map("terminal_mode")
+  terminalRequestId   String?   @map("terminal_request_id")
+  terminalOfflineRef  String?   @map("terminal_offline_ref")
+  // Set just BEFORE the (last) push is sent: NULL means nobody can have been
+  // asked to pay. Never cleared.
+  terminalPushedAt    DateTime? @map("terminal_pushed_at") @db.Timestamptz(6)
+  terminalEventId     String?   @map("terminal_event_id")
+  terminalDeliveredAt DateTime? @map("terminal_delivered_at") @db.Timestamptz(6)
 
   // Backend time when SUCCESS was recorded. Set if and only if SUCCESS.
   paidAt DateTime? @map("paid_at") @db.Timestamptz(6)

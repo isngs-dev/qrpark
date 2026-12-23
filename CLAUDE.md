@@ -100,7 +100,9 @@ it.
 - **THE TOP RULE: a ticket is accepted at exit only if it is PAID.** PAID is set
   only by (a) the gateway's confirmation of a CARD payment, from that
   payment's own provider: Paystack's signed webhook or verify call, or
-  Monnify's verify call (a Monnify webhook only triggers a verify), or (b) a
+  Monnify's verify call (a Monnify webhook only triggers a verify), or, for a
+  card terminal payment, Paystack's verify answer for that payment's own
+  request (see `### Money`), or (b) a
   PAYMENT_OPERATOR confirming CASH at their in-service booth. No other path
   sets PAID. The database backs it: a ticket can become PAID only by pointing
   at a SUCCESS payment of its own, and VALIDATED requires PAID. For passes, see
@@ -316,9 +318,10 @@ PASS-2 (payment link), PASS-4.
 
 ### Money
 
-- **Cash and card.** Card goes through one gateway chosen by the server
-  (PAYMENT_PROVIDER: Paystack, default, or Monnify; job PAY-2), checkout now; a
-  terminal card payment later. The customer never chooses. Cash is confirmed
+- **Cash and card.** "Pay online" goes through one gateway chosen by the server
+  (PAYMENT_PROVIDER: Paystack, default, or Monnify; job PAY-2); the customer
+  never chooses it. "Card on terminal" (job TERM-1) is a second way, chosen by
+  the booth OPERATOR, offered only when it is switched on. Cash is confirmed
   by the booth operator.
 - **All amounts are integers in kobo.** Never floating point, anywhere.
 - **The backend sets every ticket amount.** A flat price per vehicle category,
@@ -378,6 +381,30 @@ PASS-2 (payment link), PASS-4.
   - A Monnify payment is late-checked until at least 45 minutes after it was
     created (its checkout lasts 40).
   - A terminal's own result is never proof of payment.
+- **Card terminal** (TERM-1, decided 2026-12-23): our server makes a Paystack
+  payment request for the ticket's exact fee and pushes it to the booth's own
+  Paystack terminal (Terminal API); the customer pays in Paystack's own app
+  there. Provider PAYSTACK_TERMINAL, method TERMINAL, tickets only, never a
+  pass. The terminals belong to **E-Parking Solution's** Paystack business:
+  another business and another key than Pay online. The money settles there and
+  a refund is made in that dashboard.
+  - **PAID only when Paystack's verify answer has ALL of:** our own request
+    (code, id, offline reference), `paid` true and status `success`, exactly
+    our kobo as a whole number, nothing pending, NGN, and the mode (test or
+    live) stored on the payment. The database checks it too. No webhook, no
+    terminal screen, no receipt and no operator's word settles it.
+  - **An unknown or unexpected answer changes nothing** (no answer, a refused
+    key, 404, a missing field, a word we do not know), whatever the window
+    says; we ask again. Part, over or wrong-currency money goes to the
+    attention list, never PAID. A request pushed and ended unpaid is
+    re-checked for 24 hours.
+  - Whatever the customer used on the terminal (card, transfer, USSD) is
+    recorded as "Paid on terminal" once the exact amount is confirmed.
+  - One terminal per booth, set by the admin; one PENDING payment per
+    terminal. The request is saved before it is pushed. Send again pushes the
+    SAME request, never a new one.
+  - OFF by default: an ADMIN switches it on in the Admin Portal. While the
+    terminal key is live, a test-mode Pay online is refused.
   - Bank transfer (job TRANSFER-1): ONE Monnify checkout offers card and
     bank transfer together (never USSD or phone number); the customer
     chooses. The method (CARD or TRANSFER) is recorded from Monnify's own
@@ -433,8 +460,9 @@ PASS-2 (payment link), PASS-4.
   (Android 10+); the final device is the **Paystack Terminal (Morefun M960)**.
 - Payment, printing and scanning sit behind interfaces with adapters:
   - Payment: cash (confirmed by the booth, recorded by the backend); card by
-    the server's gateway checkout, Paystack or Monnify (now), or a terminal
-    (later). Card is confirmed only by the backend.
+    the server's gateway checkout, Paystack or Monnify, or on the booth's
+    Paystack terminal, asked by our server (TERM-1). Card is confirmed only by
+    the backend; our app holds no card code and no Paystack key.
   - Printer: Android printing (now, PDF preview on the emulator); the Nexgo
     printer on Nexgo devices; the Morefun YSDK printer on Paystack's Morefun
     debug terminal (see below); the Moniepoint POS app's print broadcast on
@@ -467,8 +495,9 @@ PASS-2 (payment link), PASS-4.
   behind the existing printer seam, chosen at run time by capability (the
   service action `com.morefun.ysdk.service` resolves and login succeeds),
   never by model or package name. Scanning there is CameraX only. Card
-  payment stays the server's gateway checkout (Paystack or Monnify); card
-  payment on the terminal itself stays later (open question below). Limits:
+  payment is the server's gateway checkout (Paystack or Monnify) or TERM-1:
+  Paystack's own app on the same terminal takes the payment our server pushed
+  there; our app never starts or reads a card payment. Limits:
   - Only these YSDK parts: DeviceServiceEngine login (workmode 0, PAD mode,
     only; never payment mode), logout, getDevInfo, getMultipleAppPrinter;
     MultipleAppPrinter.printImage; OnPrintListener; PrinterConfig. Nothing
@@ -528,6 +557,13 @@ PASS-2 (payment link), PASS-4.
   question.
 - Paystack test keys and Monnify sandbox keys (MK_TEST_, sandbox base URL)
   only until go-live is approved. Never commit a key.
+- **The terminal key is separate** (TERM-1): `PAYSTACK_TERMINAL_KEY`, a
+  RESTRICTED key of E-Parking Solution's business, with
+  `PAYSTACK_TERMINAL_MODE` (`test`, default, or `live`). `test` accepts only
+  `rk_test_`, `live` only `rk_live_`; a full secret key (`sk_`), or a key of
+  the other mode, stops the server from starting, and the value is never
+  quoted. Live only with the owner's written go. Each payment keeps its mode
+  and is never verified with the other mode's key.
 
 ---
 
@@ -554,7 +590,7 @@ dependency will not do.
 ticket.payment_status:     UNPAID · PAID
 ticket.validation_status:  NOT_VALIDATED · VALIDATED
                            (EXPIRED is derived: not validated and now() >= valid_until)
-payment.method:            CASH · CARD · TRANSFER
+payment.method:            CASH · CARD · TRANSFER · TERMINAL
                            (ONLINE: a Monnify payment not yet confirmed)
 payment.status:            PENDING · SUCCESS · FAILED · ABANDONED
                            (a cash payment is SUCCESS when it is recorded)
@@ -566,8 +602,11 @@ payment.status:            PENDING · SUCCESS · FAILED · ABANDONED
 
 If a sprint needs one of these, stop and ask:
 
-- Paystack Terminal integration on the M960 (custom app via intent vs push
-  payment request), debug-device commissioning, and app review timeline
+- Paystack Terminal on the M960: answered 2026-12-23, the push payment request
+  (TERM-1). Still open with Paystack: what verify says after a decline or a
+  cancel, how long a request can be paid and how to cancel it, whether our app
+  or theirs is in front when a request arrives, how our APK is installed on
+  the debug and the live terminals, and the app review timeline
 - Whether our app can print and scan on the M960, or only through Paystack's
   receipt. Partly answered 2026-11-30: Paystack sent the Morefun YSDK;
   printing is to be proven on their debug terminal (MORE-1); scanning there

@@ -65,8 +65,9 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
 
 ## Phase 2 (after launch)
 
-- Paystack Terminal (M960) card adapter and terminal scanning — after
-  Paystack answers and approves (terminal printing is MORE-1).
+- Terminal scanning on the Paystack Terminal (M960) — after Paystack answers
+  (terminal printing is MORE-1). Card payment on it is no longer Phase 2: job
+  TERM-1 (2026-12-23) builds it, behind a switch that is off by default.
 - Terminal card payment (Moniepoint PaaP, Way B) behind the terminal seam.
 - Excel and PDF report exports — TO CONFIRM with management (CSV in release 1).
 - Finer role permissions.
@@ -81,11 +82,11 @@ festive-season launch. Anything not in the MVP list waits for Phase 2.
   YSDK printer on Paystack's Morefun debug terminal and the Moniepoint POS
   app's print broadcast (P8))
 - Card reading on Nexgo devices (card payment stays the server's gateway
-  checkout (Paystack or Monnify); in-person card payment is the M960's,
-  Phase 2)
+  checkout (Paystack or Monnify); in-person card payment is the Paystack
+  terminal's, TERM-1)
 - Card reading, payment mode (workmode 1) and the YSDK scanner on the Morefun
-  terminal (card payment stays the server's gateway checkout (Paystack or
-  Monnify))
+  terminal (card payment there is the server's gateway checkout, or a request
+  our server pushes to Paystack's own app, TERM-1)
 - Card payment (makePayment), POS transfers, NFC and terminal data on the
   Moniepoint P8 (card payment stays the server's gateway checkout)
 - Barrier integration
