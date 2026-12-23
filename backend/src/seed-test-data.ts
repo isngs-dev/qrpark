@@ -68,12 +68,12 @@ export async function seedTestData(options: {
 
   const siteStub = { getId: async () => site.id, code } as never;
   const audit = new AuditService(prisma as never, siteStub);
-  const config = new ConfigService(prisma as never, siteStub, audit);
+  // PASS-2c: the seed never shows a pass page, and sets no card terminal, so no gateway is ever asked; a stub says "not set up".
+  const noGateway = { current: () => ({ provider: 'PAYSTACK', isConfigured: () => false }), onlineRefusal: () => null } as never;
+  const config = new ConfigService(prisma as never, siteStub, audit, noGateway);
   // The seed never resets a password, so the sign-in throttle is never asked to clear anything.
   const noThrottle = { clearUser: async () => undefined } as never;
   const users = new UsersService(prisma as never, siteStub, audit, noThrottle);
-  // PASS-2c: the seed never shows a pass page, so no gateway is ever asked; a stub says "not set up".
-  const noGateway = { current: () => ({ provider: 'PAYSTACK', isConfigured: () => false }) } as never;
   const passes = new PassesService(prisma as never, siteStub, audit, new ReceiptStore(), noGateway);
 
   const outcome: SeedOutcome = { created: [], kept: [] };

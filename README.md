@@ -84,12 +84,16 @@ prices are confirmed.
 ### Tests
 
 Tests need a separate database whose name ends in `_test`; they refuse any
-other. Paystack is a fake in every test.
+other. Paystack, Monnify and the card terminals are fakes in every test. Use
+throwaway containers on ports of their own (never 5433: another project's
+database may be listening there):
 
 ```bash
-docker compose exec postgres createdb -U qrpark qrpark_test
-DATABASE_URL=postgresql://qrpark:qrpark@localhost:5433/qrpark_test npx prisma migrate deploy
-DATABASE_URL=postgresql://qrpark:qrpark@localhost:5433/qrpark_test REDIS_URL=redis://localhost:6380 npm test
+docker run -d --rm --name qrpark-test-pg -e POSTGRES_USER=qrpark -e POSTGRES_PASSWORD=qrpark -e POSTGRES_DB=qrpark_test -p 127.0.0.1:5544:5432 postgres:16-alpine -c max_connections=300
+docker run -d --rm --name qrpark-test-redis -p 127.0.0.1:6444:6379 redis:7-alpine
+DATABASE_URL=postgresql://qrpark:qrpark@127.0.0.1:5544/qrpark_test npx prisma migrate deploy
+DATABASE_URL=postgresql://qrpark:qrpark@127.0.0.1:5544/qrpark_test REDIS_URL=redis://127.0.0.1:6444 npm test
+docker stop qrpark-test-pg qrpark-test-redis
 ```
 
 ### Admin Portal and Android
@@ -130,3 +134,5 @@ ignored by git; `.env.example` lists the variables with empty values.
 Paystack test keys only, until go-live is approved: put your `sk_test_` key
 in `backend/.env` as `PAYSTACK_SECRET_KEY` yourself. The backend refuses to
 start with any other key (live or restricted), and the tests never use the real one.
+The card terminals have their own key and mode, `PAYSTACK_TERMINAL_KEY` and
+`PAYSTACK_TERMINAL_MODE` (`docs/08-secrets-and-go-live.md`); leave the key empty locally.

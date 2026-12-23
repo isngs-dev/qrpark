@@ -11,10 +11,12 @@ import { UsersController } from './users/users.controller';
 import { UsersService } from './users/users.service';
 import { LockService } from './lock/lock.service';
 import { HttpPaystackGateway, PaystackGateway } from './paystack/paystack.gateway';
+import { HttpPaystackTerminalGateway, PaystackTerminalGateway } from './paystack/terminal.gateway';
 import { PaystackController } from './paystack/paystack.controller';
 import { assertPaystackTestKey } from './paystack/verdicts';
 import { GatewayRegistry } from './gateways/payment-gateway';
 import { assertPaymentConfig } from './gateways/payment-config';
+import { assertTerminalConfig } from './gateways/terminal-config';
 import { MonnifyGateway } from './monnify/monnify.gateway';
 import { MonnifyController } from './monnify/monnify.controller';
 import { AttentionController } from './payments/attention.controller';
@@ -22,6 +24,7 @@ import { AttentionService } from './payments/attention.service';
 import { PublicThrottle } from './monnify/public-throttle';
 import { PaymentsController } from './payments/payments.controller';
 import { PaymentsService } from './payments/payments.service';
+import { TerminalPaymentsService } from './payments/terminal-payments.service';
 import { SettlementService } from './payments/settlement.service';
 import { ReconciliationService } from './jobs/reconciliation.service';
 import { TicketIssuer } from './tickets/ticket-issuer';
@@ -96,11 +99,20 @@ import { envFileOptions } from './config/test-run';
         return new MonnifyGateway();
       },
     },
+    // TERM-1: a terminal key that is not a restricted key of the server's own mode stops the app from starting.
+    {
+      provide: PaystackTerminalGateway,
+      useFactory: () => {
+        assertTerminalConfig(process.env);
+        return new HttpPaystackTerminalGateway();
+      },
+    },
     GatewayRegistry,
     PublicThrottle,
     SettlementService,
     AttentionService,
     PaymentsService,
+    TerminalPaymentsService,
     ReconciliationService,
     TicketIssuer,
     TicketsService,

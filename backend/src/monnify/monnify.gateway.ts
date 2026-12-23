@@ -27,7 +27,7 @@ const RENEW_EARLY_MS = 5 * 60_000;
 type Fetch = typeof fetch;
 
 @Injectable()
-export class MonnifyGateway implements CardGateway {
+export class MonnifyGateway implements Omit<CardGateway, 'verify'> {
   readonly provider = 'MONNIFY' as const;
   private readonly logger = new Logger(MonnifyGateway.name);
   private bearer: { value: string; expiresAt: number } | null = null;

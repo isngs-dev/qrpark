@@ -391,7 +391,7 @@ export class PassesService {
       // PASS-2c: whether "Pay by card or bank transfer now" can be offered, and why not.
       deskPay:
         waiting && v.state !== 'CANCELLED'
-          ? deskPayAvailability({ provider: gateway.provider, configured: gateway.isConfigured() }, process.env.PASS_PAY_URL?.trim() || null, waiting.amountKobo)
+          ? deskPayAvailability({ provider: gateway.provider, configured: gateway.isConfigured(), refusal: this.gateways.onlineRefusal() }, process.env.PASS_PAY_URL?.trim() || null, waiting.amountKobo)
           : null,
       payLink: waiting ? await this.payLink(waiting.periodId) : null,
       emails: await this.emails(id),

@@ -508,7 +508,7 @@ export class SettlementService {
 
     const gateway = this.gatewayOf(payment);
     if (!gateway) return;
-    const answer = await gateway.verify(reference);
+    const answer = await gateway.verify(payment);
     await this.noteAttention(reference, gateway.provider, answer.data);
     if (answer.kind === 'success' && answer.data) {
       await this.settleSuccess(reference, answer.data, 'verify', gateway.provider);
@@ -559,7 +559,7 @@ export class SettlementService {
     }
     const gateway = this.gatewayOf(payment);
     if (!gateway) return;
-    const answer = await gateway.verify(reference);
+    const answer = await gateway.verify(payment);
     const data = answer.data;
     const kind = data ? terminalKind(payment, data) : 'unknown';
     await this.noteAttention(reference, gateway.provider, data);
@@ -617,13 +617,30 @@ export class SettlementService {
     const payment = await this.prisma.payment.findUniqueOrThrow({ where: { id: found.id } });
     const gateway = this.gatewayOf(payment);
     if (!gateway) return;
-    const answer = await gateway.verify(reference);
+    const answer = await gateway.verify(payment);
     await this.noteAttention(reference, gateway.provider, answer.data);
     // TERM-1: a terminal answer is judged here, as in verifyTerminal.
     const paid = payment.provider === 'PAYSTACK_TERMINAL' ? !!answer.data && terminalKind(payment, answer.data) === 'success' : answer.kind === 'success';
     if (paid && answer.data) {
       await this.settleSuccess(reference, answer.data, 'verify', gateway.provider);
     }
+  }
+
+  /**
+   * TERM-1: before a NEW card payment of a ticket, its earlier card terminal
+   * requests that ended are asked about once more: the customer may have paid
+   * one after we stopped waiting. Paid: the ticket is PAID and the caller
+   * refuses. No answer changes nothing and blocks nothing (the 24-hour
+   * re-check goes on). The latest five, together.
+   */
+  async recheckEarlierTerminal(ticketId: string): Promise<void> {
+    const earlier = await this.prisma.payment.findMany({
+      where: { ticketId, provider: 'PAYSTACK_TERMINAL', status: { in: ['ABANDONED', 'FAILED'] }, terminalPushedAt: { not: null } },
+      orderBy: { createdAt: 'desc' },
+      take: 5,
+      select: { reference: true },
+    });
+    await Promise.all(earlier.map(({ reference }) => this.verifyEnded(reference)));
   }
 
   /**

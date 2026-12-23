@@ -7,6 +7,7 @@ import * as argon2 from 'argon2';
 import { requireDatabase, uniqueCode } from './db';
 import { installFakePaystack, type FakePaystack } from './paystack';
 import { installFakeMonnify, type FakeMonnify } from './monnify';
+import { installFakeTerminal, type FakeTerminal } from './terminal';
 
 /**
  * Boots the real application over HTTP against a freshly created site.
@@ -43,6 +44,8 @@ export interface TestApp {
   paystack: FakePaystack;
   /** PAY-2: Monnify is ALWAYS the fake too. */
   monnify: FakeMonnify;
+  /** TERM-1: the card terminals are ALWAYS the fake too. */
+  terminal: FakeTerminal;
   /** Every log line the app wrote, when booted with captureLogs. */
   logs: string[];
   /** A valid access token for this user at its CURRENT token_version. */
@@ -56,6 +59,8 @@ export async function bootTestApp(options: { captureLogs?: boolean } = {}): Prom
   requireDatabase();
   process.env.JWT_SECRET ??= randomBytes(32).toString('hex');
   process.env.PAYSTACK_SECRET_KEY = `sk_test_${randomBytes(16).toString('hex')}`;
+  delete process.env.PAYSTACK_TERMINAL_KEY;
+  delete process.env.PAYSTACK_TERMINAL_MODE;
   process.env.DISABLE_JOBS = '1';
   const siteCode = uniqueCode('app');
   process.env.SITE_CODE = siteCode;
@@ -119,10 +124,12 @@ export async function bootTestApp(options: { captureLogs?: boolean } = {}): Prom
   let jwt: JwtService;
   let paystack: FakePaystack;
   let monnify: FakeMonnify;
+  let terminal: FakeTerminal;
   try {
     jwt = app.get(JwtService);
     paystack = installFakePaystack(app);
     monnify = installFakeMonnify(app);
+    terminal = installFakeTerminal(app);
     configureApp(app);
     await app.listen(0);
   } catch (error) {
@@ -145,6 +152,7 @@ export async function bootTestApp(options: { captureLogs?: boolean } = {}): Prom
     users,
     paystack,
     monnify,
+    terminal,
     logs,
     async accessToken(userId) {
       const user = await prisma.appUser.findUniqueOrThrow({ where: { id: userId } });

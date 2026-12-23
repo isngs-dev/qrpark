@@ -59,11 +59,16 @@ export const PAYSTACK_PASS_RECHECK_MINUTES = 15;
 export const TERMINAL_LATE_HOURS = 24;
 export const TERMINAL_RECHECK_MINUTES = 15;
 
+/** TERM-1: a terminal payment has no webhook at all, so it is asked sooner and more often inside the window. */
+export const TERMINAL_VERIFY_DELAYS_MS = [15_000, 30_000, 45_000, 60_000, 90_000, 120_000, 180_000, 240_000];
+/** TERM-1: "did the terminal receive it", after a push. For the screen only; delivered is never paid. */
+export const TERMINAL_DELIVERY_DELAYS_MS = [3_000, 8_000];
+
 /** When Paystack did not answer the start: ask within seconds first. */
 export const UNKNOWN_START_VERIFY_MS = 3_000;
 
-export function verifyDelays(outcome: 'accepted' | 'unknown', windowMinutes: number): number[] {
+export function verifyDelays(outcome: 'accepted' | 'unknown', windowMinutes: number, every: readonly number[] = CHECKOUT_VERIFY_DELAYS_MS): number[] {
   const windowMs = windowMinutes * 60_000;
-  const delays = outcome === 'unknown' ? [UNKNOWN_START_VERIFY_MS, ...CHECKOUT_VERIFY_DELAYS_MS] : CHECKOUT_VERIFY_DELAYS_MS;
+  const delays = outcome === 'unknown' ? [UNKNOWN_START_VERIFY_MS, ...every] : [...every];
   return delays.filter((delay) => delay < windowMs);
 }

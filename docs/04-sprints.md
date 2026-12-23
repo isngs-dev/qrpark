@@ -268,7 +268,9 @@ before the next:
 
 1. Rules in CLAUDE.md, migration 0016, verdict rules and settlement.
 2. Terminal gateway, its key and mode, endpoints and the sweep, with a fake
-   terminal gateway in the tests.
+   terminal gateway in the tests. (The switch, the customer code and each
+   booth's terminal can already be set through the admin API; their screens
+   are step 3.)
 3. Admin Portal: the booth's terminal, the switch, the LIVE bar, reports.
 4. Booth app: "Card on terminal", the waiting screen, Send again; a new APK.
 

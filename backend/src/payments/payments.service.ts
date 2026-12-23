@@ -15,7 +15,7 @@ import { LockService } from '../lock/lock.service';
 import { GatewayRegistry } from '../gateways/payment-gateway';
 import { windowExpired } from '../paystack/verdicts';
 import { ReconciliationService } from '../jobs/reconciliation.service';
-import { verifyDelays } from '../jobs/verify-schedule';
+import { TERMINAL_VERIFY_DELAYS_MS, verifyDelays } from '../jobs/verify-schedule';
 import { locationFor } from '../config/gate-in-service';
 import { TOKEN_PATTERN, newPaymentReference } from '../tickets/ticket-codes';
 import { isUniqueViolation } from '../tickets/ticket-issuer';
@@ -49,8 +49,8 @@ import type { Actor } from '../auth/auth.guard';
  */
 
 /** Long enough to cover the Paystack call and a verify; short enough to free itself. */
-const LOCK_TTL_MS = 90_000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const LOCK_TTL_MS = 90_000;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface BoothInput {
   token?: string;
@@ -62,7 +62,7 @@ type Db = PrismaService | Prisma.TransactionClient;
 /** What a repeated key is compared on: cash, or an online start (whatever its gateway later confirms it as). */
 type Method = Payment['method'];
 
-interface LockedTicket {
+export interface LockedTicket {
   payment_status: 'UNPAID' | 'PAID';
   validation_status: 'NOT_VALIDATED' | 'VALIDATED';
   fee_kobo: number;
@@ -180,6 +180,9 @@ export class PaymentsService {
     if (!gateway.isConfigured()) {
       throw new ServiceUnavailableException('Payments are not configured on this server.');
     }
+    // TERM-1 (O3): no test-mode Pay online while the card terminal takes real money.
+    const refusal = this.gateways.onlineRefusal();
+    if (refusal) throw new ConflictException(refusal);
     const gate = await locationFor(this.prisma, actor, siteId, 'BOOTH');
     const ticketId = await this.resolveTicket(siteId, input);
     const request = { operatorId: actor.id, subject: subjectOf(ticketId, 'CARD') };
@@ -199,6 +202,8 @@ export class PaymentsService {
         // it is ABANDONED and stops blocking).
         await this.refuseLivePending(siteId, { operatorId: actor.id });
         await this.refuseLivePending(siteId, { ticketId });
+        // TERM-1: an earlier terminal request of this ticket may have been paid after we stopped waiting.
+        await this.settlement.recheckEarlierTerminal(ticketId);
 
         let payment: Payment;
         try {
@@ -302,6 +307,13 @@ export class PaymentsService {
    *   no answer     -> 503 "cannot be confirmed", unless force: then ABANDONED
    * force counts only when Paystack could not be reached.
    *
+   * TERM-1, a card terminal payment, in addition:
+   *   never sent to the terminal -> ABANDONED, nobody is asked
+   *   not paid, terminal busy    -> 409 "Cancel it on the terminal first", nothing changes, force or not
+   *   not paid, terminal free    -> ABANDONED
+   *   not paid, terminal offline or no answer about it -> as no answer: 503, unless force
+   * There is no way to take a request back at Paystack, so it is re-checked for 24 hours after this.
+   *
    * The write locks the ticket row, then the payment (the order everywhere),
    * and re-reads the payment there: a webhook that settled it meanwhile wins
    * and nothing is cancelled. A Paystack SUCCESS after a cancel still settles
@@ -338,9 +350,17 @@ export class PaymentsService {
     // unknown: it can only be cancelled with force, never marked paid.
     const gateway = this.gateways.forPayment(payment);
     const name = providerName(gateway.provider);
-    const answer = gateway.isConfigured()
-      ? await gateway.verify(payment.reference)
-      : { kind: 'unknown' as const, data: null, message: 'not configured' };
+    const onTerminal = payment.provider === 'PAYSTACK_TERMINAL';
+    const neverSent = onTerminal && payment.terminalPushedAt === null;
+    // The terminal is asked BEFORE Paystack: the other way round, a customer who finished paying between
+    // the two questions would be "not paid" and then "terminal free", and be cancelled.
+    const presence =
+      onTerminal && !neverSent && gateway.isConfigured() && payment.terminalId ? await this.gateways.terminal().presence(payment.terminalId) : 'unknown';
+    const answer = neverSent
+      ? { kind: 'pending' as const, data: null, message: 'never sent' }
+      : gateway.isConfigured()
+        ? await gateway.verify(payment)
+        : { kind: 'unknown' as const, data: null, message: 'not configured' };
     await this.settlement.noteAttention(payment.reference, gateway.provider, answer.data);
     if (answer.kind === 'success' && answer.data) {
       const settled = await this.settlement.settleSuccess(payment.reference, answer.data, 'verify', gateway.provider);
@@ -355,13 +375,23 @@ export class PaymentsService {
       const now = await this.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
       return { outcome: now.status === 'FAILED' ? 'FAILED' : outcomeOf(now.status), forced: false, payment: await this.view(this.prisma, now) };
     }
-    const forced = answer.kind === 'unknown';
+    let forced = answer.kind === 'unknown';
+    if (onTerminal && !neverSent) {
+      // Its screen may still be waiting for the customer: busy stops the cancel, and force does not change that
+      // (the payment window ends it). Anything but a clear "free" cannot be confirmed.
+      if (presence === 'busy') {
+        throw new ConflictException({ statusCode: 409, message: 'The card terminal is still busy. Cancel it on the terminal first, then cancel here.', terminal: 'busy' });
+      }
+      if (presence !== 'free') forced = true;
+    }
     if (forced && !force) {
       throw new ServiceUnavailableException({
         statusCode: 503,
         message:
-          `${name} could not be reached, so it cannot be confirmed that the customer has not paid. ` +
-          'Cancel anyway only if the customer did not pay by card.',
+          `${onTerminal ? 'Paystack or the card terminal' : name} could not be reached, so it cannot be confirmed that the customer has not paid. ` +
+          (onTerminal
+            ? 'Cancel anyway only if the terminal shows no approved payment and the customer did not pay on it.'
+            : 'Cancel anyway only if the customer did not pay by card.'),
         outcome: 'unknown',
         canForce: true,
       });
@@ -392,7 +422,7 @@ export class PaymentsService {
     }
     this.logger.log(
       `Payment ${payment.reference} for ticket ${result.ticketNumber} CANCELLED at the booth by ${actor.id}` +
-        (forced ? ` (forced: ${name} could not be reached)` : ''),
+        (forced ? ` (forced: ${onTerminal ? 'Paystack or the terminal' : name} could not be reached)` : ''),
     );
     return { outcome: 'CANCELLED', forced, payment: await this.view(this.prisma, now) };
   }
@@ -400,7 +430,7 @@ export class PaymentsService {
   // --------------------------------------------------------------- shared
 
   /** Exactly one of token or ticketId. Unknown or malformed: the same 404. */
-  private async resolveTicket(siteId: string, input: BoothInput): Promise<string> {
+  async resolveTicket(siteId: string, input: BoothInput): Promise<string> {
     const byToken = input.token !== undefined;
     if (byToken === (input.ticketId !== undefined)) throw new BadRequestException('Give exactly one of token or ticketId');
     const miss = () => new NotFoundException('No ticket found');
@@ -426,7 +456,7 @@ export class PaymentsService {
   }
 
   /** The ticket row, locked for this transaction, with expiry on the database clock. */
-  private async lockTicket(tx: Prisma.TransactionClient, ticketId: string): Promise<LockedTicket> {
+  async lockTicket(tx: Prisma.TransactionClient, ticketId: string): Promise<LockedTicket> {
     const rows = await tx.$queryRawUnsafe<LockedTicket[]>(
       `SELECT payment_status::text AS payment_status, validation_status::text AS validation_status, fee_kobo,
               ticket_number, (now() >= valid_until) AS expired, now() AS db_now
@@ -438,7 +468,7 @@ export class PaymentsService {
   }
 
   /** A PENDING card payment for this ticket, seen under the ticket lock: 409. */
-  private async refusePendingCardOf(tx: Prisma.TransactionClient, ticketId: string) {
+  async refusePendingCardOf(tx: Prisma.TransactionClient, ticketId: string) {
     const pending = await tx.payment.findFirst({ where: { ticketId, status: 'PENDING' }, select: { id: true } });
     if (!pending) return;
     throw new ConflictException({
@@ -453,7 +483,7 @@ export class PaymentsService {
    * inside its window: 409 naming it. Past the window it is checked with
    * Paystack first and blocks only if Paystack still has it open.
    */
-  private async refuseLivePending(siteId: string, of: { operatorId: string } | { ticketId: string }) {
+  async refuseLivePending(siteId: string, of: { operatorId: string } | { ticketId: string } | { terminalId: string }) {
     // PASS-1: ticket payments only (an admin's pass payments block nobody).
     const pending = await this.prisma.payment.findFirst({ where: { siteId, status: 'PENDING', ticketId: { not: null }, ...of } });
     if (!pending) return;
@@ -468,13 +498,15 @@ export class PaymentsService {
       message:
         'operatorId' in of
           ? 'A card payment is already in progress for you. Finish it or wait for it to be confirmed.'
-          : 'A card payment for this ticket is in progress',
+          : 'terminalId' in of
+            ? 'A payment is already open on this card terminal. Finish it or wait for it to be confirmed.'
+            : 'A card payment for this ticket is in progress',
       pendingPaymentId: pending.id,
     });
   }
 
   /** The existing payment for this key, or null. 409 for a key that is not this request's. */
-  private async replay(db: Db, siteId: string, idempotencyKey: string, request: { operatorId: string; subject: string }) {
+  async replay(db: Db, siteId: string, idempotencyKey: string, request: { operatorId: string; subject: string }) {
     const existing = await db.payment.findUnique({ where: { idempotencyKey } });
     if (!existing) return null;
     const verdict =
@@ -493,9 +525,9 @@ export class PaymentsService {
    * hands, all inside the site's payment window (verify-schedule.ts). The
    * sweep covers anything after it.
    */
-  private async scheduleChecks(siteId: string, reference: string, outcome: 'accepted' | 'unknown', provider: Payment['provider']) {
+  async scheduleChecks(siteId: string, reference: string, outcome: 'accepted' | 'unknown', provider: Payment['provider']) {
     const minutes = await this.settlement.windowMinutes(siteId, provider);
-    for (const delay of verifyDelays(outcome, minutes)) {
+    for (const delay of verifyDelays(outcome, minutes, provider === 'PAYSTACK_TERMINAL' ? TERMINAL_VERIFY_DELAYS_MS : undefined)) {
       await this.jobs.scheduleVerify(reference, delay);
     }
   }
@@ -519,7 +551,19 @@ export class PaymentsService {
       authorizationUrl: pending ? payment.authorizationUrl : null,
       accessCode: pending ? payment.accessCode : null,
       ticket: await loadSummary(db, ticketOf(payment)),
+      terminal: payment.provider === 'PAYSTACK_TERMINAL' ? await this.terminalView(db, payment.id) : null,
     };
+  }
+
+  /** TERM-1: for the waiting screen. The waits are counted by the database clock, never by the device. */
+  private async terminalView(db: Db, id: string): Promise<TerminalView> {
+    const [r] = await db.$queryRaw<Array<{ mode: 'test' | 'live'; name: string | null; sent_at: Date | null; delivered: boolean; cancel_in: number; resend_in: number }>>`
+      SELECT p.terminal_mode AS mode, g.card_terminal_name AS name, p.terminal_pushed_at AS sent_at, p.terminal_delivered_at IS NOT NULL AS delivered,
+             GREATEST(0, ceil(extract(epoch FROM p.created_at - now()) + ${CANCEL_AFTER_SECONDS}::int))::int AS cancel_in,
+             GREATEST(0, ceil(COALESCE(extract(epoch FROM p.terminal_pushed_at - now()) + ${RESEND_AFTER_SECONDS}::int, 0)))::int AS resend_in
+        FROM payment p LEFT JOIN gate g ON g.site_id = p.site_id AND g.card_terminal_id = p.terminal_id
+       WHERE p.id = ${id}::uuid`;
+    return { mode: r.mode, terminalName: r.name, sentAt: r.sent_at, delivered: r.delivered, cancelInSeconds: r.cancel_in, resendInSeconds: r.resend_in };
   }
 }
 
@@ -536,7 +580,23 @@ export interface PaymentView {
   authorizationUrl: string | null;
   accessCode: string | null;
   ticket: TicketSummary;
+  /** TERM-1: null for every other payment. */
+  terminal: TerminalView | null;
 }
+
+export interface TerminalView {
+  /** 'test' or 'live', as this payment was made. */
+  mode: 'test' | 'live';
+  terminalName: string | null;
+  sentAt: Date | null;
+  /** The terminal received the last push. It says nothing about the money. */
+  delivered: boolean;
+  cancelInSeconds: number;
+  resendInSeconds: number;
+}
+
+/** TERM-1: the wait between two pushes of the same request. */
+export const RESEND_AFTER_SECONDS = 10;
 
 /** The wait before a card payment may be cancelled (Sprint 4b review: 60 seconds). */
 export const CANCEL_AFTER_SECONDS = 60;
@@ -556,15 +616,16 @@ function outcomeOf(status: Payment['status']): CancelResult['outcome'] {
   return 'ALREADY_ENDED';
 }
 
-function subjectOf(ticketId: string | null, method: Method): string {
+export function subjectOf(ticketId: string | null, method: Method): string {
   // PASS-1: a pass payment (no ticket) never matches a booth request.
   if (ticketId === null) return `pass:${method}`;
   // TRANSFER-1: an online start is the same request whatever it was confirmed as.
-  return `${ticketId}:${method === 'CASH' ? 'CASH' : 'ONLINE'}`;
+  // TERM-1: "Card on terminal" is a third request, never a replay of Pay online.
+  return `${ticketId}:${method === 'CASH' || method === 'TERMINAL' ? method : 'ONLINE'}`;
 }
 
 /** Refused at the booth, checked under the ticket lock on the database clock: 409, nothing written. */
-function refuse(ticket: LockedTicket): void {
+export function refuse(ticket: LockedTicket): void {
   if (ticket.validation_status === 'VALIDATED') throw new ConflictException('Ticket has already been used');
   if (ticket.payment_status === 'PAID') throw new ConflictException('Ticket is already paid');
   if (ticket.expired) throw new ConflictException('Ticket has expired');

@@ -90,6 +90,11 @@ services:
       MONNIFY_CONTRACT_CODE: ${MONNIFY_CONTRACT_CODE:-}
       MONNIFY_REDIRECT_URL: ${MONNIFY_REDIRECT_URL:-}
       MONNIFY_WEBHOOK_IPS: ${MONNIFY_WEBHOOK_IPS:-}
+      # TERM-1: the card terminals' own key (E-Parking Solution's business), a
+      # RESTRICTED key of the mode: rk_test_ in test, rk_live_ in live. Checked
+      # at start. Off in the portal until the admin switches it on.
+      PAYSTACK_TERMINAL_KEY: ${PAYSTACK_TERMINAL_KEY:-}
+      PAYSTACK_TERMINAL_MODE: ${PAYSTACK_TERMINAL_MODE:-test}
       # PASS-2b: mail (docs/07, "SendGrid"). off until the sending domain is
       # authenticated; the key and the event key are typed into .env at a
       # hidden prompt and passed through here, never written as a value.

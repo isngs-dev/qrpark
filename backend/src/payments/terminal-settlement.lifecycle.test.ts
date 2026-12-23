@@ -9,7 +9,7 @@ import { SettlementService } from './settlement.service';
 
 /**
  * TERM-1 step 1: how a card terminal payment settles, through the real app and
- * database, with a stub in place of its gateway (the real one is step 2). Only
+ * database, with a stub in place of its gateway. Only
  * the exact verify answer makes the ticket PAID; an answer we do not
  * understand changes nothing at all.
  */
@@ -33,7 +33,7 @@ before(async () => {
     initialize: async () => {
       throw new Error('not used');
     },
-    verify: async (reference) => {
+    verify: async ({ reference }) => {
       asked.push(reference);
       return answers.get(reference) ?? { kind: 'unknown', data: null, message: 'no answer' };
     },
@@ -220,12 +220,20 @@ test('S10 without its own gateway a terminal payment stays as it is, and the che
   await settlement.verifyAndApply(payment.reference);
   assert.equal((await now(payment)).status, 'PENDING');
   assert.ok(logged(`PROVIDER_NOT_CONFIGURED for ${payment.reference}`));
-  const real = realForPayment({ provider: 'PAYSTACK_TERMINAL' });
+  // The app's own terminal gateway, with no key: not configured, and it answers nothing.
+  t.terminal.configured = false;
+  const real = realForPayment(payment);
   assert.equal(real.provider, 'PAYSTACK_TERMINAL');
   assert.equal(real.isConfigured(), false);
   const calls = t.paystack.verifyCalls.length;
-  assert.equal((await real.verify(payment.reference)).kind, 'unknown');
+  assert.equal((await real.verify(payment)).kind, 'unknown');
   assert.equal(t.paystack.verifyCalls.length, calls);
+  // Configured, but the payment was made in the other mode: never asked with this mode's key.
+  t.terminal.configured = true;
+  assert.equal(realForPayment(payment).isConfigured(), true);
+  t.terminal.mode = 'live';
+  assert.equal(realForPayment(payment).isConfigured(), false);
+  t.terminal.reset();
 });
 
 test('S11 five checks at the same moment: one SUCCESS, one PAID ticket', async () => {

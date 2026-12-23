@@ -64,6 +64,9 @@ export class PassLinksService {
     if (!UUID.test(passId)) throw new NotFoundException('Unknown pass');
     if (!UUID.test(periodId)) throw new NotFoundException('Unknown period');
     if (!this.mail.canSend()) throw new ConflictException('Email is turned off on this server: no payment link was made');
+    // TERM-1 (O3): the link could not be paid while the card terminal is live and Pay online is in test mode.
+    const refusal = this.gateways.onlineRefusal();
+    if (refusal) throw new ConflictException(`${refusal} No payment link was made.`);
 
     const token = newLinkToken();
     const made = await this.prisma.$transaction(

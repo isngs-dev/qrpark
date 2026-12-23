@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
-import { IsBoolean, IsIn, IsInt, IsString, Max, MaxLength, Min, ValidateIf } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsString, Matches, Max, MaxLength, Min, ValidateIf } from 'class-validator';
+import { Transform } from 'class-transformer';
 import type { GateDirection } from '@prisma/client';
 import { CurrentActor, Roles, type Actor } from '../auth/auth.guard';
 import { ConfigService } from './config.service';
@@ -22,6 +23,8 @@ import {
  */
 
 const present = (field: string) => ValidateIf((o: Record<string, unknown>) => o[field] !== undefined);
+
+const trimmed = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
 class CreateCategoryDto {
   @IsString() @MaxLength(32)
@@ -71,6 +74,14 @@ class UpdateSettingsDto {
   @ValidateIf((o: UpdateSettingsDto) => o.passMinAmountKobo !== undefined && o.passMinAmountKobo !== null)
   @IsInt() @Min(1) @Max(MAX_KOBO)
   passMinAmountKobo?: number | null;
+
+  // TERM-1: the switch for new card terminal payments (off by default), and the customer code; null clears it.
+  @present('terminalPaymentsEnabled') @IsBoolean()
+  terminalPaymentsEnabled?: boolean;
+
+  @ValidateIf((o: UpdateSettingsDto) => o.terminalCustomerCode !== undefined && o.terminalCustomerCode !== null)
+  @Transform(trimmed) @IsString() @Matches(/^CUS_[A-Za-z0-9]{1,60}$/, { message: 'terminalCustomerCode must be a Paystack customer code (CUS_...)' })
+  terminalCustomerCode?: string | null;
 }
 
 class CreateGateDto {
@@ -90,6 +101,11 @@ class UpdateGateDto {
 
   @present('isActive') @IsBoolean()
   isActive?: boolean;
+
+  // TERM-1: a booth's card terminal (Paystack's terminal id); null removes it.
+  @ValidateIf((o: UpdateGateDto) => o.cardTerminalId !== undefined && o.cardTerminalId !== null)
+  @Transform(trimmed) @IsString() @Matches(/^[A-Za-z0-9_-]{1,40}$/, { message: 'cardTerminalId must be a Paystack terminal id' })
+  cardTerminalId?: string | null;
 }
 
 @Controller('admin')

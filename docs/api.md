@@ -69,6 +69,9 @@ is added without being listed there.
 | `POST /tickets/reprint` | | | yes | | |
 | `POST /payments/cash` | | | | yes | |
 | `POST /payments/card` | | | | yes | |
+| `POST /payments/terminal` | | | | yes | |
+| `POST /payments/:id/terminal/resend` | | | | yes (own) | |
+| `GET /payments/options` | | | | yes | |
 | `GET /payments/:id` | | | | yes (own) | |
 | `POST /payments/:id/cancel` | | | | yes (own) | |
 | `POST /paystack/webhook` | signed | | | | |
@@ -291,6 +294,11 @@ a Monnify payment (card or transfer); `paymentWindowMinutes` stays Paystack's.
 PASS-1 adds `passMinAmountKobo` (default `null`, off): the lowest amount an
 admin may type for a pass period.
 
+TERM-1 adds `terminalPaymentsEnabled` (default `false`) and
+`terminalCustomerCode` (default `null`), and two read-only fields from the
+environment: `terminalMode` (`"test"` or `"live"`) and `terminalKeySet`
+(boolean; never the key).
+
 ### `GET /admin/settings` → 200
 
 ### `PATCH /admin/settings` → 200
@@ -306,9 +314,11 @@ Any of:
 - `paymentWindowMinutes`: integer 1–30. How long a PENDING Paystack payment blocks its operator.
 - `transferWindowMinutes` (TRANSFER-1): integer 5–40. The same for a PENDING Monnify payment (card or transfer).
 - `passMinAmountKobo` (PASS-1): a whole number of kobo, 1 to 2 147 483 647, or `null` to turn the minimum off.
-- `paystackMode` is not accepted (400).
+- `terminalPaymentsEnabled` (TERM-1): boolean. The switch for NEW card terminal payments. On is refused (409, nothing saved) without a customer code, or when the terminal key is not set on the server. Off always works; payments already sent are still settled and re-checked.
+- `terminalCustomerCode` (TERM-1): Paystack's code of the walk-in customer the requests are made to (`CUS_...`), or `null`; it cannot be cleared while the switch is on (409).
+- `paystackMode`, `terminalMode` and `terminalKeySet` are not accepted (400).
 - `receiptOrgName` (the ticket's brand line), `receiptContactLine` (the line beneath): up to 120 characters; `null` or `""` clears.
-- Audited: `SETTINGS_CHANGED` with `{ field: { from, to } }` for each field that changed.
+- Audited: `SETTINGS_CHANGED` with `{ field: { from, to } }` for each field that changed. The two terminal fields are audited apart: `TERMINAL_SETTINGS_CHANGED` `{ terminalPaymentsEnabled: { from, to }, customerCodeChanged }` (not the code).
 
 ---
 
@@ -318,8 +328,11 @@ A gate view:
 
 ```json
 { "id": "uuid", "code": "ENTRY_1", "name": "Entry 1", "direction": "ENTRY", "isActive": true,
-  "createdAt": "...", "updatedAt": "..." }
+  "cardTerminalId": null, "cardTerminalName": null, "createdAt": "...", "updatedAt": "..." }
 ```
+
+`cardTerminalId` and `cardTerminalName` (TERM-1): a booth's Paystack terminal,
+and the name Paystack gives it.
 
 ### `GET /admin/gates` → 200
 
@@ -338,6 +351,14 @@ A gate view:
 ```
 
 `code` and `direction` are not accepted (400). Audited: `GATE_UPDATED`.
+
+**TERM-1**: `"cardTerminalId": "..."` (1–40 of `A-Z a-z 0-9 _ -`) sets a
+booth's card terminal; `null` removes it. Paystack is asked about it first and
+its name is saved with it. Nothing is saved when: the location is not a BOOTH
+(400), Paystack does not know the id (400), the terminal is not of the
+server's mode (400), Paystack does not answer or the key is not set (503), or
+another booth has it (409). Audited: `GATE_TERMINAL_CHANGED`
+`{ code, terminalId: { from, to }, terminalName: { from, to } }`.
 
 ---
 
@@ -419,11 +440,12 @@ cash or card; exit requires PAID (`docs/01-flow.md`).
   kind of location. Refused: 400, nothing written.
 - **`X-Device-Id`** (the app's installation id, 1–64 of `A-Z a-z 0-9 _ -`) is
   required on `POST /tickets`, `POST /payments/cash`, `POST /payments/card`,
+  `POST /payments/terminal`,
   `POST /tickets/validate` and `POST /tickets/check`. Missing or invalid: 400,
   nothing written, the value never echoed.
 - **Idempotency keys** (16–100 of `A-Z a-z 0-9 _ -`, one per attempt, a UUID
-  from the app) on `POST /tickets`, `POST /payments/cash` and
-  `POST /payments/card`. The same key from the same operator for the same
+  from the app) on `POST /tickets`, `POST /payments/cash`, `POST /payments/card`
+  and `POST /payments/terminal`. The same key from the same operator for the same
   request returns the first result (200). The same key from another operator,
   or for a different request, is 409 and returns nothing of the first.
 - **The token** (the QR) is returned only to the entry operator who created the
@@ -448,7 +470,7 @@ Used by check, lookup, recent and payment responses.
 ```
 
 `paymentMethod` is the paying payment's method: `CASH`, `CARD`, `TRANSFER`
-(TRANSFER-1), or null while unpaid. A payment's own `method` may also be
+(TRANSFER-1), `TERMINAL` (TERM-1), or null while unpaid. A payment's own `method` may also be
 `ONLINE`: a Monnify payment the customer has not yet paid (card or transfer
 not yet known).
 
@@ -523,7 +545,7 @@ reprinting operator, detail `{ ticketNumber, issuedBy: { id, username } }`.
 
 ## Booth (payment operators)
 
-Both payment routes take **either** a scanned token **or** a ticket id (after a
+The payment routes (cash, card, terminal) take **either** a scanned token **or** a ticket id (after a
 lookup), never both, plus an idempotency key, with the `X-Device-Id` header.
 The amount is **always** the ticket's `feeKobo`; nothing about money comes
 from the client.
@@ -580,9 +602,86 @@ one PENDING payment per ticket and per operator, the delayed checks.
   Paystack does not answer: 503 `{ message, outcome: "unknown", paymentId }`,
   the payment stays PENDING and is checked.
 - Paystack not configured: 503, nothing written.
+- TERM-1: while the card terminal is live and Pay online is in test mode:
+  409, nothing written. The same rule refuses a pass's pay now, a new pass
+  payment link (409) and the public pay page (`UNAVAILABLE`).
+- TERM-1: the ticket's earlier card terminal requests that ended are asked
+  about first; one that was paid makes the ticket PAID: 409 `Ticket is already
+  paid`.
 
 Response: the payment view (as above) with `status: "PENDING"` and the checkout
 in `authorizationUrl` / `accessCode`.
+
+### `POST /payments/terminal` → 201 (new) or 200 (repeat of the same key)
+
+TERM-1, "Card on terminal". Our server makes a Paystack payment request for the
+ticket's fee and sends it to this booth's own terminal; the customer pays in
+Paystack's app there. The body is the same as for cash and card; an amount, a
+terminal id or a mode is refused (400). The answer never shows Paystack's
+request code or offline reference.
+
+The order: idempotency key; the per-operator lock; no other payment open for
+the operator, the ticket or the terminal; the ticket's earlier terminal
+requests asked about once more; the terminal online and free; the PENDING row
+(the fee snapshot, the terminal, the mode); the request; the request **saved**;
+then the push.
+
+| What happens | Answer | The payment |
+|---|---|---|
+| switched off, no terminal at the booth, or no key | 409 | none |
+| terminal offline / busy | 409, `terminal: "offline"` / `"busy"` | none |
+| Paystack does not answer about the terminal | 503 | none |
+| another payment open for the operator, ticket or terminal | 409 `pendingPaymentId` | none new |
+| the request is refused, or its answer is not our amount, NGN and mode | 502 `paymentId` | ABANDONED, never sent |
+| no answer to the request | 503 `paymentId` | ABANDONED, never sent |
+| the push is refused | 502 `paymentId` | ABANDONED (still re-checked) |
+| no answer to the push | 201, `terminal.delivered: false` | PENDING, checked within seconds |
+| sent | 201 | PENDING |
+
+The payment view of every route has `terminal`: `null` for other payments, else
+
+```json
+{ "mode": "test", "terminalName": "Booth 1", "sentAt": "...", "delivered": true,
+  "cancelInSeconds": 41, "resendInSeconds": 0 }
+```
+
+`delivered`: the terminal received the last push (asked about 3 and 8 seconds
+after it). It says nothing about the money. The waits are counted by the
+database clock.
+
+**PAID only** from Paystack's verify answer (docs/schema.md,
+`payment_terminal_guard`): asked at 15, 30, 45, 60, 90, 120, 180 and 240 s
+inside the payment window, then by the 2-minute sweep. A payment that was sent
+and ended unpaid is asked again for 24 hours after it ended: at every sweep for
+30 minutes, then once in each 15 minutes. An answer we do not understand, a
+refused key, a 404 or no answer changes nothing. There is no webhook.
+
+### `POST /payments/:id/terminal/resend` (PAYMENT_OPERATOR, own, at an in-service BOOTH) → 200
+
+"Send again": the SAME request to the same terminal, never a new one; at most
+once in 10 seconds. No body. Paystack is asked first: if it was paid, or
+failed, that is recorded, nothing is sent, and the payment view is returned.
+
+- Not the caller's own terminal payment: 404. Not PENDING, past the payment
+  window, sent less than 10 seconds ago, terminal offline or busy: 409.
+- Paystack does not answer: 503, nothing sent. It refuses the push: 502; the
+  payment stays PENDING.
+- Audited when sent: `PAYMENT_TERMINAL_RESENT` `{ ticketNumber, reference, terminalId }`.
+
+### `GET /payments/options` (PAYMENT_OPERATOR, at an in-service BOOTH) → 200
+
+What this booth can offer now, and the caller's own terminal payment that is
+open or ended in the last 10 minutes (Paystack's app was in front of ours, and
+Android may have closed ours). Asks nothing of Paystack.
+
+```json
+{ "cash": { "offered": true },
+  "online": { "offered": true, "reason": null },
+  "terminal": { "offered": true, "reason": null, "mode": "test", "terminalName": "Booth 1" },
+  "current": null }
+```
+
+`reason` is a plain sentence when it is not offered; `current` is a payment view.
 
 ### `GET /payments/:id` (PAYMENT_OPERATOR, own) → 200
 
@@ -617,6 +716,22 @@ when Paystack could not be reached.
 | failed | the payment FAILED; `outcome: "FAILED"` |
 | not paid (pending, abandoned) or no such transaction | the payment **ABANDONED**, the ticket untouched; `outcome: "CANCELLED"`, `forced: false` |
 | no answer | `503` `{ message: "...cannot be confirmed...", outcome: "unknown", canForce: true }`, still PENDING; with `force: true`: **ABANDONED**, `outcome: "CANCELLED"`, `forced: true` |
+
+**A card terminal payment (TERM-1)**, in addition:
+
+| Situation | Result |
+|---|---|
+| never sent to the terminal | ABANDONED, nobody is asked |
+| paid | settled, `ALREADY_PAID`, whatever the terminal is doing |
+| not paid or no answer, and the terminal is busy | `409`, `terminal: "busy"`: "Cancel it on the terminal first". Nothing changes, with or without `force` |
+| not paid, the terminal free | ABANDONED, `forced: false` |
+| no answer from Paystack, or the terminal is offline or does not answer | `503` `canForce: true`, still PENDING; with `force: true` ("cancel anyway"): ABANDONED, audited `forced: true` |
+
+The terminal is asked first and Paystack second, so a payment the customer
+finishes in between is seen as paid.
+
+A request cannot be taken back at Paystack, so a cancelled one is still
+re-checked for 24 hours.
 
 The write locks the ticket row, then the payment, and re-reads the payment: if
 a webhook settled it meanwhile, nothing is cancelled (`ALREADY_PAID`).

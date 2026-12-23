@@ -493,6 +493,26 @@ share. Fix or cancel those passes first, or keep `MAIL_DELIVERY=off` (nothing
 is recorded while it is off, so the reminders still go once it is on, for
 passes still in their window). Run it again before every switch from `off`.
 
+## 10d. The card terminal key (TERM-1) — *not run yet; not before the owner says so*
+
+Card on terminal needs its own key, from **E-Parking Solution's** Paystack
+business: a **restricted** key with Terminals Write and Payment Requests Write
+only. Mode `test` takes `rk_test_...` (or nothing); mode `live` takes only
+`rk_live_...`, and only with the owner's written go. No webhook is set or
+changed: the backend only asks. Without a key the button is never offered.
+
+```bash
+cd /opt/qrpark
+read -r -s -p "Terminal key (hidden): " v && echo && echo "PAYSTACK_TERMINAL_KEY=$v" >> .env; unset v
+echo "PAYSTACK_TERMINAL_MODE=test" >> .env
+grep -c '^PAYSTACK_TERMINAL_KEY=' .env; grep -cE '^PAYSTACK_TERMINAL_KEY=rk_test_[^[:space:]]+$' .env   # 1 and 1
+grep -c '^PAYSTACK_TERMINAL_MODE=' .env                                                                 # 1
+```
+
+Then in the portal: the customer code, each booth's terminal, and last the
+switch (off until then). A wrong key or mode stops the api at start and names
+the variable, never the value.
+
 ## 11. Backups — *not run yet on the server (proved locally)*
 
 ```bash

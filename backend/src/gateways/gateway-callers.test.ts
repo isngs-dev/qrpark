@@ -25,12 +25,12 @@ const rel = (p: string) => relative(SRC, p).replace(/\\/g, '/');
 const code = (p: string) => readFileSync(p, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
 
 /** The only files that may name a gateway class: each gateway itself, the registry, and the wiring. */
-const MAY_HOLD = new Set(['paystack/paystack.gateway.ts', 'monnify/monnify.gateway.ts', 'gateways/payment-gateway.ts', 'app.module.ts']);
+const MAY_HOLD = new Set(['paystack/paystack.gateway.ts', 'monnify/monnify.gateway.ts', 'gateways/payment-gateway.ts', 'app.module.ts', 'paystack/terminal.gateway.ts']);
 
-test('no file but the registry and the wiring holds the Paystack or Monnify gateway', () => {
+test('no file but the registry and the wiring holds the Paystack, Monnify or card terminal gateway', () => {
   const files = sources(SRC);
   assert.ok(files.length > 20, `scanned only ${files.length} files`);
-  const holders = files.filter((f) => /\b(PaystackGateway|HttpPaystackGateway|MonnifyGateway)\b/.test(code(f))).map(rel).sort();
+  const holders = files.filter((f) => /\b(PaystackGateway|HttpPaystackGateway|MonnifyGateway|PaystackTerminalGateway|HttpPaystackTerminalGateway)\b/.test(code(f))).map(rel).sort();
   assert.deepEqual(holders.filter((f) => !MAY_HOLD.has(f)), [], 'these files hold a gateway directly');
   assert.ok(holders.includes('gateways/payment-gateway.ts'));
 });

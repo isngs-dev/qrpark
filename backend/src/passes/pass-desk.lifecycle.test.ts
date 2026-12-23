@@ -1,7 +1,7 @@
 import { after, before, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { bootTestApp, type TestApp } from '../test-support/app';
+import { bootTestApp, call, type TestApp } from '../test-support/app';
 import { CHECKOUT_PREFIX, postWebhook } from '../test-support/paystack';
 import { monnifyAnswer } from '../test-support/monnify';
 import { FAKE_PAY_URL } from '../test-support/mail';
@@ -10,6 +10,7 @@ import { makeTicket } from '../test-support/tickets';
 import { startCard, clearPending } from '../test-support/payments';
 import { PASS_VERIFY_MARK, SettlementService } from '../payments/settlement.service';
 import { ReconciliationService } from '../jobs/reconciliation.service';
+import { PassLinksService } from './pass-links.service';
 import { RedisService } from '../redis.service';
 import type { GatewayVerifyResult } from '../gateways/payment-gateway';
 import { assertMailConfig } from '../mail/mail.service';
@@ -524,6 +525,36 @@ test('D17 after a reload the pass page knows a checkout is open at the desk (gat
 });
 
 // ---------------------------------------------------------------- the list
+
+test('D19 (TERM-1, O3) while the card terminal is live, test-mode Pay online is refused for passes: pay now, a new link, and the pay page of a link already out', async () => {
+  const open = await opened();
+  const fresh = await newPass();
+  const inits = t.paystack.initCalls.length;
+  const links = t.app.get(PassLinksService) as unknown as { mail: { canSend: () => boolean } };
+  const canSend = links.mail.canSend;
+  process.env.PAYSTACK_TERMINAL_MODE = 'live';
+  links.mail.canSend = () => true;
+  try {
+    const now = await payNow(fresh);
+    assert.equal(now.status, 409);
+    assert.match(now.body.message, /test mode/);
+    const desk = (await admin('GET', `/admin/passes/${fresh.passId}`)).body.deskPay;
+    assert.equal(desk.available, false);
+    assert.match(desk.reason, /test mode/);
+    const sent = await admin('POST', `/admin/passes/${fresh.passId}/periods/${fresh.periodId}/link`);
+    assert.equal(sent.status, 409);
+    assert.match(sent.body.message, /test mode/);
+    assert.deepEqual(await linksOf(fresh.periodId), []);
+    const page = await call(t, 'POST', '/pass-pay/checkout', { body: { token: open.token } });
+    assert.deepEqual([page.body.state, page.body.checkoutUrl], ['UNAVAILABLE', undefined]);
+    assert.equal(t.paystack.initCalls.length, inits);
+  } finally {
+    delete process.env.PAYSTACK_TERMINAL_MODE;
+    links.mail.canSend = canSend;
+  }
+  // Control: the terminal in test mode again, and the same link opens its checkout.
+  assert.equal((await call(t, 'POST', '/pass-pay/checkout', { body: { token: open.token } })).body.state, 'CHECKOUT');
+});
 
 test('L1 the pass list hides cancelled passes by default; "cancelled" shows only them; "everything" shows both; passes are never deleted', async () => {
   const keep = await newPass();

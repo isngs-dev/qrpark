@@ -122,6 +122,25 @@ export function terminalAttention(payment: TerminalPaymentRow, answer: Record<st
   return paid !== null && paid > 0 ? byAmount(paid) : null;
 }
 
+/**
+ * What Paystack answered when the request was made, or null when it is not
+ * the request we asked for: exactly our kobo, NGN, our mode, not already paid,
+ * and a code, an id and an offline reference we can store. Null: never pushed.
+ */
+export function terminalRequestOf(
+  answer: Record<string, unknown> | null,
+  amountKobo: number,
+  mode: TerminalMode,
+): { code: string; id: string; offlineRef: string } | null {
+  if (!answer) return null;
+  const { request_code: code, id, offline_reference: offlineRef } = answer;
+  if (typeof code !== 'string' || !/^PRQ_[A-Za-z0-9]+$/.test(code)) return null;
+  if (!(typeof id === 'number' && Number.isSafeInteger(id)) && !(typeof id === 'string' && /^\d+$/.test(id))) return null;
+  if (typeof offlineRef !== 'string' || !/^\S{1,100}$/.test(offlineRef)) return null;
+  if (answer.amount !== amountKobo || answer.currency !== 'NGN' || answer.domain !== mode || answer.paid === true) return null;
+  return { code, id: String(id), offlineRef };
+}
+
 /** What is stored of an answer: these fields only. Never the offline reference, the customer or a card. */
 const STORED = ['id', 'request_code', 'status', 'paid', 'paid_at', 'amount', 'pending_amount', 'amount_paid', 'currency', 'domain'];
 

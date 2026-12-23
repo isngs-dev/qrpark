@@ -100,6 +100,17 @@ validated; the same QR; audited (who reprinted, who issued it).
      **Take cash**. Every cancel is recorded with the operator. A card payment
      that Paystack confirms after a cancel still makes the ticket PAID (or is
      recorded as a duplicate to refund, if cash was taken).
+   - **Card on terminal** (TERM-1; the backend is ready, the button comes with
+     its next step; offered only when the admin has switched it on and the booth
+     has a terminal): the server sends the amount to the booth's own Paystack
+     terminal and the customer pays there, in Paystack's app. The ticket becomes
+     PAID only when Paystack's verify answer says exactly this amount was paid;
+     the terminal's screen and its receipt are never proof. **Send again**
+     sends the same request, never a second one. **Cancel** works as above, but
+     never while the terminal is busy ("Cancel it on the terminal first"); if
+     Paystack or the terminal does not answer, nothing changes unless the
+     operator confirms "cancel anyway", which is recorded. After a restart the
+     app finds its open payment again.
 5. The customer keeps the same ticket and goes to the exit.
 
 Rules at the booth:
@@ -271,6 +282,10 @@ the original issuer. Every miss is the same 404.
   recorded as a DUPLICATE to refund in the Paystack dashboard. Any other answer,
   or none, changes nothing. A late success for a ticket that has expired is
   recorded; the ticket stays EXPIRED.
+- **Card terminal payments** (TERM-1): asked at 15, 30, 45, 60, 90, 120, 180
+  and 240 s, then by the sweep. One that was sent and ended unpaid is asked
+  again for **24 hours** (every sweep for 30 minutes, then once in each 15
+  minutes): how long the terminal's request can still be paid is not known.
 - Finished jobs are removed from Redis at once; at most 50 failed jobs are
   kept.
 - No job expires tickets: EXPIRED is derived from `valid_until` on the database

@@ -74,7 +74,8 @@ export const gatewayLabel = (provider: PaymentProvider | null) => (provider === 
  * address are passed in.
  */
 export function deskPayAvailability(
-  gateway: { provider: PaymentProvider; configured: boolean },
+  /** refusal (TERM-1, O3): Pay online is in test mode while the card terminal is live. */
+  gateway: { provider: PaymentProvider; configured: boolean; refusal?: string | null },
   payUrl: string | null,
   amountKobo: number,
 ): { available: boolean; provider: PaymentProvider; reason: string | null } {
@@ -83,6 +84,7 @@ export function deskPayAvailability(
   if (!gateway.configured) {
     return no(`Card and bank transfer payment is not set up on this server (the ${label} keys are missing). Take cash, or ask the server administrator.`);
   }
+  if (gateway.refusal) return no('Pay online is in test mode while the card terminal takes real money, so it is refused. Take cash.');
   if (!payUrl) return no('The pay page address (PASS_PAY_URL) is not set on this server. Take cash, or ask the server administrator.');
   if (amountKobo < gatewayMinKobo(gateway.provider)) {
     return no(`${label} takes at least ${nairaText(gatewayMinKobo(gateway.provider))}: this amount cannot be paid online. Take cash.`);

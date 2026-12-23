@@ -81,7 +81,7 @@ export class PassDeskService {
     const siteId = await this.site.getId();
     const gateway = this.gateways.current();
     const payUrl = this.payUrl();
-    const pre = deskPayAvailability({ provider: gateway.provider, configured: gateway.isConfigured() }, payUrl, Number.MAX_SAFE_INTEGER);
+    const pre = deskPayAvailability({ provider: gateway.provider, configured: gateway.isConfigured(), refusal: this.gateways.onlineRefusal() }, payUrl, Number.MAX_SAFE_INTEGER);
     if (!pre.available) throw new ConflictException(pre.reason);
 
     return this.locked(periodId, async () => {
@@ -251,12 +251,13 @@ export class PassDeskService {
       const payment = await this.pending(siteId, passId, periodId);
       if (!payment) throw new ConflictException('No online payment is in progress for this period');
       const label = gatewayLabel(payment.provider);
-      const gateway = this.gateways.forPayment(payment);
+      const row = await this.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+      const gateway = this.gateways.forPayment(row);
       if (!gateway.isConfigured()) {
         throw new ConflictException(`The ${label} keys are not set on this server, so ${label} cannot be asked: nothing changed.`);
       }
       // Ask the payment's own gateway first.
-      const answer = await gateway.verify(payment.reference);
+      const answer = await gateway.verify(row);
       await this.settlement.noteAttention(payment.reference, gateway.provider, answer.data);
       if (answer.kind === 'unknown') {
         throw new ConflictException(`${label} did not answer, so nothing changed. Try again.`);

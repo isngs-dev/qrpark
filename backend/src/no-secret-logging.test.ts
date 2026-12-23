@@ -25,6 +25,13 @@ const FORBIDDEN = [
   /rawBody/,
   /JSON\.stringify/,
   /\bbody\b/,
+  // TERM-1: the terminal key, a request's offline reference (it can be typed into a terminal to pay) and its code.
+  /\bkey\b/,
+  /offline_?ref/i,
+  /request_?code/i,
+  /gatewayReference/,
+  /customer_?code/i,
+  /process\.env/,
 ];
 
 function sourceFiles(dir: string): string[] {

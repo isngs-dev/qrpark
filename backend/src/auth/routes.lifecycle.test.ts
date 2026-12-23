@@ -105,6 +105,10 @@ const ROUTES: Record<string, Access> = {
   'POST /tickets/reprint': ENTRY,
   'POST /payments/cash': PAYMENT,
   'POST /payments/card': PAYMENT,
+  // TERM-1: card on terminal.
+  'POST /payments/terminal': PAYMENT,
+  'GET /payments/options': PAYMENT,
+  'POST /payments/:id/terminal/resend': PAYMENT,
   'GET /payments/:id': PAYMENT,
   'POST /payments/:id/cancel': PAYMENT,
   'POST /paystack/webhook': 'SIGNED',

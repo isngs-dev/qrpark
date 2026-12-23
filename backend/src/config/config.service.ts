@@ -1,10 +1,10 @@
-import { ConflictException, Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, NotFoundException, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, type GateDirection } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { AuditService, changes } from '../audit/audit.service';
 import { paystackMode } from '../paystack/verdicts';
-import { paymentProviderSetting } from '../gateways/payment-gateway';
+import { GatewayRegistry, paymentProviderSetting } from '../gateways/payment-gateway';
 import { isSandboxApiKey } from '../monnify/verdicts';
 import {
   assertCode,
@@ -26,7 +26,7 @@ import {
  */
 
 const CATEGORY = { id: true, code: true, name: true, priceKobo: true, isActive: true, createdAt: true, updatedAt: true } as const;
-const GATE = { id: true, code: true, name: true, direction: true, isActive: true, createdAt: true, updatedAt: true } as const;
+const GATE = { id: true, code: true, name: true, direction: true, isActive: true, cardTerminalId: true, cardTerminalName: true, createdAt: true, updatedAt: true } as const;
 const SETTINGS = {
   displayName: true,
   paymentWindowMinutes: true,
@@ -34,6 +34,9 @@ const SETTINGS = {
   receiptOrgName: true,
   receiptContactLine: true,
   passMinAmountKobo: true,
+  // TERM-1: the switch for new card terminal payments, and the customer the requests are made to.
+  terminalPaymentsEnabled: true,
+  terminalCustomerCode: true,
   updatedAt: true,
 } as const;
 
@@ -62,7 +65,14 @@ export class ConfigService {
     private readonly prisma: PrismaService,
     private readonly site: SiteService,
     private readonly audit: AuditService,
+    private readonly gateways: GatewayRegistry,
   ) {}
+
+  /** The settings with what only the server's environment says (read-only). Never a key. */
+  private present<T extends object>(settings: T) {
+    const terminal = this.gateways.terminal();
+    return { ...withMode(settings), terminalMode: terminal.mode(), terminalKeySet: terminal.isConfigured() };
+  }
 
   // ------------------------------------------------------------ categories
 
@@ -163,7 +173,7 @@ export class ConfigService {
     const siteId = await this.site.getId();
     const settings = await this.prisma.siteSetting.findUnique({ where: { siteId }, select: SETTINGS });
     if (!settings) throw new NotFoundException('This site has no settings row. Run: npm run seed:site');
-    return withMode(settings);
+    return this.present(settings);
   }
 
   /**
@@ -178,6 +188,8 @@ export class ConfigService {
       receiptOrgName?: string | null;
       receiptContactLine?: string | null;
       passMinAmountKobo?: number | null;
+      terminalPaymentsEnabled?: boolean;
+      terminalCustomerCode?: string | null;
     },
     actorId: string,
   ) {
@@ -189,6 +201,8 @@ export class ConfigService {
       receiptOrgName?: string | null;
       receiptContactLine?: string | null;
       passMinAmountKobo?: number | null;
+      terminalPaymentsEnabled?: boolean;
+      terminalCustomerCode?: string | null;
     } = {};
     if (input.displayName !== undefined) data.displayName = cleanDisplayName(input.displayName);
     if (input.paymentWindowMinutes !== undefined) {
@@ -207,14 +221,34 @@ export class ConfigService {
       if (input.passMinAmountKobo !== null) assertPriceKobo(input.passMinAmountKobo, 'passMinAmountKobo');
       data.passMinAmountKobo = input.passMinAmountKobo;
     }
+    if (input.terminalPaymentsEnabled !== undefined) data.terminalPaymentsEnabled = input.terminalPaymentsEnabled;
+    if (input.terminalCustomerCode !== undefined) data.terminalCustomerCode = input.terminalCustomerCode?.trim() || null;
     if (Object.keys(data).length === 0) throw new BadRequestException('Nothing to change');
 
     return this.prisma.$transaction(async (tx) => {
       const before = await tx.siteSetting.findUnique({ where: { siteId }, select: SETTINGS });
       if (!before) throw new NotFoundException('This site has no settings row. Run: npm run seed:site');
+      // TERM-1: on needs the key on the server and the customer code; off needs nothing.
+      const on = data.terminalPaymentsEnabled ?? before.terminalPaymentsEnabled;
+      const code = data.terminalCustomerCode === undefined ? before.terminalCustomerCode : data.terminalCustomerCode;
+      if (on && !code) throw new ConflictException('Card on terminal needs the Paystack customer code (CUS_...). Set it first, or switch it off.');
+      if (on && !before.terminalPaymentsEnabled && !this.gateways.terminal().isConfigured()) {
+        throw new ConflictException('The card terminal key is not set on this server, so Card on terminal cannot be switched on.');
+      }
       const after = await tx.siteSetting.update({ where: { siteId }, data, select: SETTINGS });
 
-      const changed = changes(before, after, Object.keys(data));
+      const customerCodeChanged = before.terminalCustomerCode !== after.terminalCustomerCode;
+      if (customerCodeChanged || before.terminalPaymentsEnabled !== after.terminalPaymentsEnabled) {
+        await this.audit.record({
+          client: tx,
+          actorId,
+          action: 'TERMINAL_SETTINGS_CHANGED',
+          targetType: 'site_setting',
+          targetId: siteId,
+          detail: { ...changes(before, after, ['terminalPaymentsEnabled']), customerCodeChanged },
+        });
+      }
+      const changed = changes(before, after, Object.keys(data).filter((k) => !k.startsWith('terminal')));
       if (Object.keys(changed).length > 0) {
         await this.audit.record({
           client: tx,
@@ -225,7 +259,7 @@ export class ConfigService {
           detail: changed,
         });
       }
-      return withMode(after);
+      return this.present(after);
     });
   }
 
@@ -266,12 +300,38 @@ export class ConfigService {
     }
   }
 
-  /** Rename or take out of service. Code and direction never change. */
-  async updateGate(id: string, input: { name?: string; isActive?: boolean }, actorId: string) {
+  /**
+   * TERM-1: the card terminal as Paystack knows it, before it is saved. One it
+   * does not know, or one of the other mode (test or live), is refused; no
+   * answer saves nothing.
+   */
+  private async lookUpTerminal(id: string) {
+    const terminal = this.gateways.terminal();
+    const found = terminal.isConfigured() ? await terminal.terminal(id) : ({ kind: 'unknown' } as const);
+    if (found.kind === 'not_found') throw new BadRequestException('Paystack has no card terminal with this id.');
+    if (found.kind === 'unknown') {
+      throw new ServiceUnavailableException(
+        terminal.isConfigured() ? 'Paystack did not answer about this terminal. Nothing was saved; try again.' : 'The card terminal key is not set on this server. Nothing was saved.',
+      );
+    }
+    if (found.domain !== terminal.mode()) throw new BadRequestException(`This card terminal is not a ${terminal.mode()} terminal, and the server is in ${terminal.mode()} mode.`);
+    return found;
+  }
+
+  /** Rename, take out of service, or (TERM-1) set a booth's card terminal. Code and direction never change. */
+  async updateGate(id: string, input: { name?: string; isActive?: boolean; cardTerminalId?: string | null }, actorId: string) {
     const siteId = await this.site.getId();
-    const data: { name?: string; isActive?: boolean } = {};
+    const data: { name?: string; isActive?: boolean; cardTerminalId?: string | null; cardTerminalName?: string | null } = {};
     if (input.name !== undefined) data.name = cleanName(input.name, 'gate');
     if (input.isActive !== undefined) data.isActive = input.isActive;
+    if (input.cardTerminalId !== undefined) {
+      const terminalId = input.cardTerminalId;
+      const gate = await this.prisma.gate.findFirst({ where: { id, siteId }, select: { direction: true } });
+      if (!gate) throw new NotFoundException('Unknown gate at this site');
+      if (terminalId !== null && gate.direction !== 'BOOTH') throw new BadRequestException('Only a payment booth has a card terminal.');
+      data.cardTerminalId = terminalId;
+      data.cardTerminalName = terminalId === null ? null : (await this.lookUpTerminal(terminalId)).name;
+    }
 
     return this.prisma.$transaction(async (tx) => {
       const before = await tx.gate.findFirst({ where: { id, siteId }, select: GATE });
@@ -279,16 +339,17 @@ export class ConfigService {
       const after = await tx.gate.update({ where: { id }, data, select: GATE });
 
       const changed = changes(before, after, ['name', 'isActive']);
-      if (Object.keys(changed).length === 0) throw new BadRequestException('Nothing to change');
-      await this.audit.record({
-        client: tx,
-        actorId,
-        action: 'GATE_UPDATED',
-        targetType: 'gate',
-        targetId: id,
-        detail: { code: after.code, ...changed },
-      });
+      const terminal = changes(
+        { terminalId: before.cardTerminalId, terminalName: before.cardTerminalName },
+        { terminalId: after.cardTerminalId, terminalName: after.cardTerminalName },
+        ['terminalId', 'terminalName'],
+      );
+      if (Object.keys(changed).length === 0 && Object.keys(terminal).length === 0) throw new BadRequestException('Nothing to change');
+      const record = (action: 'GATE_UPDATED' | 'GATE_TERMINAL_CHANGED', what: typeof changed) =>
+        this.audit.record({ client: tx, actorId, action, targetType: 'gate', targetId: id, detail: { code: after.code, ...what } });
+      if (Object.keys(changed).length > 0) await record('GATE_UPDATED', changed);
+      if (Object.keys(terminal).length > 0) await record('GATE_TERMINAL_CHANGED', terminal);
       return after;
-    });
+    }).catch((error) => conflictOn(error, 'Another booth already uses this card terminal'));
   }
 }

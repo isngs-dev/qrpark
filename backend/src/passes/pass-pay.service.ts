@@ -141,7 +141,7 @@ export class PassPayService {
     const found = await this.find(token);
     const state = this.stateOf(found);
     if (state !== 'LIVE' || !found) return { state };
-    if (!this.gateways.current().isConfigured()) return { state: 'UNAVAILABLE' };
+    if (!this.gateways.current().isConfigured() || this.gateways.onlineRefusal()) return { state: 'UNAVAILABLE' };
     try {
       return await this.lock.withLock(`pass-checkout:${found.period_id}`, LOCK_TTL_MS, () => this.checkoutLocked(found), 'open this payment');
     } catch (error) {
@@ -159,7 +159,7 @@ export class PassPayService {
     const found = await this.lookup(await this.site.getId(), null, linkId);
     const state = this.stateOf(found);
     if (state !== 'LIVE' || !found) return { state };
-    if (!this.gateways.current().isConfigured()) return { state: 'UNAVAILABLE' };
+    if (!this.gateways.current().isConfigured() || this.gateways.onlineRefusal()) return { state: 'UNAVAILABLE' };
     return this.checkoutLocked(found);
   }
 

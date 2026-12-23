@@ -4,6 +4,7 @@ import { IsBoolean, IsOptional, IsString, Matches, MaxLength, ValidateIf } from 
 import { CurrentActor, Roles, type Actor } from '../auth/auth.guard';
 import { deviceRef } from '../device-id';
 import { PaymentsService } from './payments.service';
+import { TerminalPaymentsService } from './terminal-payments.service';
 import { IDEMPOTENCY_KEY_PATTERN } from './idempotency';
 
 /**
@@ -33,7 +34,10 @@ class CancelDto {
 
 @Controller('payments')
 export class PaymentsController {
-  constructor(private readonly payments: PaymentsService) {}
+  constructor(
+    private readonly payments: PaymentsService,
+    private readonly terminals: TerminalPaymentsService,
+  ) {}
 
   /** 201 for a new payment, 200 for a repeat of the same idempotency key. */
   @Roles('PAYMENT_OPERATOR')
@@ -61,6 +65,35 @@ export class PaymentsController {
     const { created, payment } = await this.payments.startCard(actor, body, deviceRef(device));
     res.status(created ? 201 : 200);
     return payment;
+  }
+
+  /** TERM-1: "Card on terminal". 201 for a new payment, 200 for a repeat of the same idempotency key. */
+  @Roles('PAYMENT_OPERATOR')
+  @Post('terminal')
+  async terminal(
+    @Body() body: BoothPaymentDto,
+    @Headers('x-device-id') device: string | undefined,
+    @CurrentActor() actor: Actor,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const { created, payment } = await this.terminals.start(actor, body, deviceRef(device));
+    res.status(created ? 201 : 200);
+    return payment;
+  }
+
+  /** TERM-1: "Send again": the same request to the same terminal. */
+  @Roles('PAYMENT_OPERATOR')
+  @Post(':id/terminal/resend')
+  @HttpCode(200)
+  resend(@Param('id') id: string, @CurrentActor() actor: Actor) {
+    return this.terminals.resend(actor, id);
+  }
+
+  /** TERM-1: what this booth can offer, and this operator's open or just-ended terminal payment. Before ':id'. */
+  @Roles('PAYMENT_OPERATOR')
+  @Get('options')
+  options(@CurrentActor() actor: Actor) {
+    return this.terminals.options(actor);
   }
 
   /**

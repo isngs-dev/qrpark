@@ -3,7 +3,16 @@ import { Queue, Worker, type ConnectionOptions } from 'bullmq';
 import { PrismaService } from '../prisma.service';
 import { SiteService } from '../site.service';
 import { GATEWAY_PAYMENTS, SettlementService } from '../payments/settlement.service';
-import { LATE_CHECK_MINUTES, MONNIFY_LATE_UNTIL_MINUTES, PAYSTACK_PASS_LATE_HOURS, PAYSTACK_PASS_RECHECK_MINUTES } from './verify-schedule';
+import { GatewayRegistry } from '../gateways/payment-gateway';
+import {
+  LATE_CHECK_MINUTES,
+  MONNIFY_LATE_UNTIL_MINUTES,
+  PAYSTACK_PASS_LATE_HOURS,
+  PAYSTACK_PASS_RECHECK_MINUTES,
+  TERMINAL_DELIVERY_DELAYS_MS,
+  TERMINAL_LATE_HOURS,
+  TERMINAL_RECHECK_MINUTES,
+} from './verify-schedule';
 import { redisConnection } from './redis-connection';
 
 /**
@@ -17,6 +26,9 @@ import { redisConnection } from './redis-connection';
  *   sweep    every 2 minutes, every PENDING payment older than 20 s, so a
  *            lost webhook resolves and an unpaid one is ABANDONED once past
  *            the payment window.
+ *
+ * TERM-1 adds "delivery": did the card terminal receive the push. It is shown
+ * at the booth and changes no status.
  *
  * Adapted from eparking backend/src/jobs/reconciliation.service.ts.
  * DISABLE_JOBS=1 turns the queue off (tests, scripts); the methods still work
@@ -48,6 +60,7 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly site: SiteService,
     private readonly settlement: SettlementService,
+    private readonly gateways: GatewayRegistry,
   ) {}
 
   /** PASS-2b: moved to jobs/redis-connection.ts, unchanged (the "mail" queue uses it too). */
@@ -67,6 +80,7 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
       async (job) => {
         if (job.name === 'verify') return this.verifyOne(job.data.reference as string);
         if (job.name === 'sweep') return this.sweep();
+        if (job.name === 'delivery') return this.checkDelivery(job.data.reference as string);
         return undefined;
       },
       { connection },
@@ -101,6 +115,30 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       this.logger.error(`Could not schedule a verify for ${reference}: ${(error as Error).message}. The sweep will pick it up.`);
     }
+  }
+
+  /** TERM-1: ask twice, seconds after a push, whether the terminal received it. NEVER throws (as scheduleVerify). */
+  async scheduleDelivery(reference: string): Promise<void> {
+    if (!this.queue) return;
+    try {
+      for (const delay of TERMINAL_DELIVERY_DELAYS_MS) {
+        await this.queue.add('delivery', { reference }, { delay, ...JOB_RETENTION, jobId: `delivery-${delay}-${reference}` });
+      }
+    } catch (error) {
+      this.logger.error(`Could not schedule a delivery check for ${reference}: ${(error as Error).message}`);
+    }
+  }
+
+  /** TERM-1: records that the terminal received the last push. No answer, or "no": nothing. Never a status. */
+  async checkDelivery(reference: string): Promise<void> {
+    const payment = await this.prisma.payment.findFirst({
+      where: { siteId: await this.site.getId(), reference, provider: 'PAYSTACK_TERMINAL', status: 'PENDING', terminalDeliveredAt: null, terminalEventId: { not: null } },
+    });
+    if (!payment?.terminalId || !payment.terminalEventId || !this.gateways.forPayment(payment).isConfigured()) return;
+    if ((await this.gateways.terminal().delivered(payment.terminalId, payment.terminalEventId)) !== true) return;
+    await this.prisma.$executeRaw`
+      UPDATE payment SET terminal_delivered_at = now()
+       WHERE id = ${payment.id}::uuid AND status = 'PENDING' AND terminal_event_id = ${payment.terminalEventId}`;
   }
 
   /**
@@ -161,15 +199,21 @@ export class ReconciliationService implements OnModuleInit, OnModuleDestroy {
     // PASS-2c: an ended Paystack pass payment is re-checked until PAYSTACK_PASS_LATE_HOURS after it was
     // created (its transfer account may live that long), once in each PAYSTACK_PASS_RECHECK_MINUTES of its
     // age: the sweep runs every 2 minutes, so the first 2 minutes of each block pick it up.
+    // TERM-1: an ended card terminal payment that was PUSHED is re-checked for TERMINAL_LATE_HOURS after it
+    // ended (how long the terminal's request stays payable is not documented): every sweep for
+    // LATE_CHECK_MINUTES, then once in each TERMINAL_RECHECK_MINUTES since it ended.
     const ended = await this.prisma.$queryRaw<Array<{ reference: string }>>`
       SELECT reference FROM payment
-       WHERE site_id = ${siteId}::uuid AND method::text IN ('CARD', 'ONLINE') AND status IN ('ABANDONED', 'FAILED')
+       WHERE site_id = ${siteId}::uuid AND (method::text IN ('CARD', 'ONLINE') OR terminal_pushed_at IS NOT NULL) AND status IN ('ABANDONED', 'FAILED')
          AND (ticket_id IS NOT NULL OR (pass_period_id IS NOT NULL AND provider IS NOT NULL))
          AND (updated_at >= now() - make_interval(mins => ${LATE_CHECK_MINUTES}::int)
               OR (provider = 'MONNIFY' AND created_at >= now() - make_interval(mins => ${MONNIFY_LATE_UNTIL_MINUTES}::int))
               OR (provider = 'PAYSTACK' AND pass_period_id IS NOT NULL
                   AND created_at >= now() - make_interval(hours => ${PAYSTACK_PASS_LATE_HOURS}::int)
-                  AND mod(floor(extract(epoch FROM now() - created_at) / 60)::int, ${PAYSTACK_PASS_RECHECK_MINUTES}::int) < 2))
+                  AND mod(floor(extract(epoch FROM now() - created_at) / 60)::int, ${PAYSTACK_PASS_RECHECK_MINUTES}::int) < 2)
+              OR (terminal_pushed_at IS NOT NULL
+                  AND updated_at >= now() - make_interval(hours => ${TERMINAL_LATE_HOURS}::int)
+                  AND mod(floor(extract(epoch FROM now() - updated_at) / 60)::int, ${TERMINAL_RECHECK_MINUTES}::int) < 2))
        ORDER BY updated_at ASC
        LIMIT 200`;
     for (const { reference } of ended) {
