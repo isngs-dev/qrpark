@@ -100,17 +100,23 @@ validated; the same QR; audited (who reprinted, who issued it).
      **Take cash**. Every cancel is recorded with the operator. A card payment
      that Paystack confirms after a cancel still makes the ticket PAID (or is
      recorded as a duplicate to refund, if cash was taken).
-   - **Card on terminal** (TERM-1; the backend is ready, the button comes with
-     its next step; offered only when the admin has switched it on and the booth
-     has a terminal): the server sends the amount to the booth's own Paystack
+   - **Card on terminal** (TERM-1; the button is there only when the server
+     offers it: the admin has switched it on and the booth has a terminal; it
+     says TEST or LIVE): the server sends the amount to the booth's own Paystack
      terminal and the customer pays there, in Paystack's app. The ticket becomes
      PAID only when Paystack's verify answer says exactly this amount was paid;
      the terminal's screen and its receipt are never proof. **Send again**
      sends the same request, never a second one. **Cancel** works as above, but
      never while the terminal is busy ("Cancel it on the terminal first"); if
      Paystack or the terminal does not answer, nothing changes unless the
-     operator confirms "cancel anyway", which is recorded. After a restart the
-     app finds its open payment again.
+     operator confirms "cancel anyway", which is recorded. **Send
+     again** is offered when the terminal has not received it after 10 seconds,
+     and with **Cancel payment** after 60 seconds, both by the server's clock.
+     Paystack's app may cover ours or outlive it: our app opens nothing and reads
+     nothing from it, asks the server at once when it comes back, and when it is
+     opened again (closed by Android, or signed in again) shows the open payment,
+     or how it ended. If the server cannot be reached when it is started, the
+     screen says not to take cash; the same tap again starts no second payment.
 5. The customer keeps the same ticket and goes to the exit.
 
 Rules at the booth:

@@ -274,7 +274,10 @@ before the next:
    (terminal payments have their own figure, inside every total). The portal
    only shows "Send again" and "cancel anyway"; the buttons are the booth
    operator's (owner, 2026-12-23), so they come with step 4.
-4. Booth app: "Card on terminal", the waiting screen, Send again; a new APK.
+4. Booth app: "Card on terminal", the waiting screen, Send again, Cancel with
+   "cancel anyway", and finding the payment again after Paystack's app was in
+   front or ours was closed; a new APK. Tried on the emulator with a fake
+   terminal; `docs/morefun/term1-device-checklist.md` is for the real one.
 
 The first real payment only with the owner's written go. How Paystack answers
 after a decline or a cancel is not known: until it is, an answer we do not

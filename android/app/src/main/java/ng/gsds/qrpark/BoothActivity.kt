@@ -13,6 +13,8 @@ import android.widget.EditText
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import ng.gsds.qrpark.databinding.ActivityBoothBinding
 
 /**
@@ -21,6 +23,11 @@ import ng.gsds.qrpark.databinding.ActivityBoothBinding
  * tap) or Card (Paystack's checkout in CheckoutSheet, inside the app; this
  * screen keeps polling behind it and waits for the backend's answer). Every decision about what is shown is in
  * BoothRules.kt; "Paid" only on the backend's word.
+ *
+ * TERM-1, "Card on terminal": the customer pays in Paystack's app, which may
+ * cover this screen or outlive it. This screen opens nothing and reads no
+ * result from it (TerminalRules.kt): it asks the backend again when it comes
+ * back, and when it is opened anew it asks for the operator's open payment.
  *
  * Held in memory only, never stored or logged: the scanned text (cleared as
  * soon as it is sent), the checkout address, the payment being followed.
@@ -39,17 +46,24 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
     /** The ticket on screen (a summary: never a token). */
     private var ticket: BoothTicket? = null
 
-    /** The card payment being followed, the checkout (memory only) and when the wait began (uptime). */
+    /** The online or terminal payment being followed, the checkout (memory only) and when the wait began (uptime). */
     private var cardPaymentId: String? = null
     private var checkoutUrl: String? = null
     private var waitStartedAt = 0L
     private var polling = false
+    private val gate = PollGate()
+
+    /** TERM-1: the followed payment is on the card terminal; what the server offers; the "cancel anyway" question. */
+    private var onTerminal = false
+    private var offer: TerminalOffer? = null
+    private var forceQuestion: AlertDialog? = null
 
     /** The checkout sheet, while it is open. It has no say over the payment (CheckoutSheet.kt). */
     private var sheet: Dialog? = null
     private var busy = false
 
     private val poll = Runnable { pollOnce() }
+    private val askAgain = Runnable { askOptions(resume = true) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,6 +90,9 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         binding.confirmCashButton.setOnClickListener { confirmCash() }
         binding.cardButton.setOnClickListener { startCard() }
         binding.tryCardAgainButton.setOnClickListener { startCard() }
+        binding.terminalButton.setOnClickListener { startTerminal() }
+        binding.tryTerminalAgainButton.setOnClickListener { startTerminal() }
+        binding.sendAgainButton.setOnClickListener { sendAgain() }
         binding.openCheckoutButton.setOnClickListener { openCheckout() }
         binding.cancelPaymentButton.setOnClickListener { cancel(force = false) }
         binding.nextButton.setOnClickListener { next() }
@@ -86,6 +103,8 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
             openSignIn(ended = false)
         }
         binding.scanField.requestFocus()
+        // TERM-1: Android may have closed this app while Paystack's was in front.
+        askOptions(resume = true)
     }
 
     override fun onResume() {
@@ -93,7 +112,8 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         if (!::tap.isInitialized) return
         // A camera scan, handed over in memory: it only fills the field.
         ScanHand.take()?.let { deliverScan(scanTarget, it) }
-        if (cardPaymentId != null && !polling) startPolling()
+        // Back from behind another app: ask at once, not at the next tick (PollGate: never twice).
+        if (cardPaymentId != null) startPolling()
     }
 
     override fun onPause() {
@@ -103,6 +123,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
 
     override fun onDestroy() {
         stopPolling()
+        handler.removeCallbacks(askAgain)
         closeSheet()
         super.onDestroy()
     }
@@ -140,6 +161,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         BackendClient.check(session, scanned) { reply ->
             busy = false
             if (reply == CheckReply.SignInAgain) return@check openSignIn(ended = true)
+            if (cardPaymentId != null) return@check // an open terminal payment took the screen meanwhile
             // PASS-3: a pass holder pays in the Admin Portal, never here: no Take payment.
             if (isPassAnswer(reply)) return@check showPassHolder(boothPassView(reply))
             val view = boothViewOfCheck(reply)
@@ -169,6 +191,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
             busy = false
             when {
                 reply.status == 401 -> openSignIn(ended = true)
+                cardPaymentId != null -> Unit // an open terminal payment took the screen meanwhile
                 reply.status == null -> showTicket(null, BoothView.Problem(getString(R.string.cannot_reach)))
                 reply.status == 404 || reply.status == 400 -> showTicket(null, BoothView.Problem(getString(R.string.not_found)))
                 !reply.ok -> showTicket(null, BoothView.Problem(reply.message))
@@ -179,7 +202,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.find_by_number)
                         .setItems(found.map { "${it.ticketNumber} · ${it.categoryName} · ${lagosTime(it.issuedAt)} · ${it.state}" }.toTypedArray()) { _, i ->
-                            showTicket(found[i], boothView(found[i]))
+                            if (cardPaymentId == null) showTicket(found[i], boothView(found[i]))
                         }
                         .setNegativeButton(R.string.cancel, null)
                         .show()
@@ -191,11 +214,8 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
     // ------------------------------------------------------------ what is shown
 
     private fun showTicket(t: BoothTicket?, view: BoothView) {
-        ticket = t ?: (view as? BoothView.TakePayment)?.ticket ?: (view as? BoothView.Paid)?.ticket
+        showWhich(t ?: (view as? BoothView.TakePayment)?.ticket ?: (view as? BoothView.Paid)?.ticket)
         binding.resultCard.visibility = View.VISIBLE
-        val shown = ticket
-        binding.ticketLine.text = shown?.let { "${it.ticketNumber} · ${it.categoryName}" } ?: ""
-        binding.ticketDetail.text = shown?.let { "${naira(it.feeKobo)} · ${lagosTime(it.issuedAt)}" } ?: ""
         resetActions()
         when (view) {
             is BoothView.Paid -> banner(view.line, R.color.good)
@@ -212,6 +232,17 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         }
     }
 
+    private fun showWhich(t: BoothTicket?) {
+        ticket = t
+        binding.ticketLine.text = t?.let { "${it.ticketNumber} · ${it.categoryName}" } ?: ""
+        binding.ticketDetail.text = t?.let { "${naira(it.feeKobo)} · ${lagosTime(it.issuedAt)}" } ?: ""
+    }
+
+    /** It opens by itself with this screen and would cover the payment. A scanner still types into the field. */
+    private fun hideKeyboard() {
+        WindowCompat.getInsetsController(window, binding.root).hide(WindowInsetsCompat.Type.ime())
+    }
+
     /** A pass at the booth: grey, name and plate, and no payment button of any kind. */
     private fun showPassHolder(view: PassView) {
         ticket = null
@@ -223,15 +254,15 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         binding.ticketDetail.text = view.lines.joinToString(" · ") { words(it) }
     }
 
-    private fun banner(text: String, colour: Int) {
+    private fun banner(text: String, colour: Int, keepMessage: Boolean = false) {
         binding.banner.text = text
         binding.banner.setBackgroundColor(ContextCompat.getColor(this, colour))
-        binding.message.text = ""
+        if (!keepMessage) binding.message.text = ""
     }
 
     private fun resetActions() {
         binding.takePaymentButton.visibility = View.GONE
-        binding.methodRow.visibility = View.GONE
+        hideMethods()
         binding.confirmCashButton.visibility = View.GONE
         binding.cardPanel.visibility = View.GONE
         binding.againRow.visibility = View.GONE
@@ -242,11 +273,27 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
     private fun showMethods() {
         binding.takePaymentButton.visibility = View.GONE
         binding.methodRow.visibility = View.VISIBLE
+        showOffer()
+        askOptions(resume = false) // the admin may have switched it on or off since
+    }
+
+    private fun hideMethods() {
+        binding.methodRow.visibility = View.GONE
+        binding.terminalButton.visibility = View.GONE
+    }
+
+    /** "Card on terminal" beside the other ways to pay, only while the server offers it. */
+    private fun showOffer() {
+        val label = terminalButton(offer)
+        binding.terminalButton.text = label
+        binding.terminalButton.visibility = if (label != null && binding.methodRow.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        binding.tryTerminalAgainButton.text = label
+        binding.tryTerminalAgainButton.visibility = if (label != null) View.VISIBLE else View.GONE
     }
 
     private fun showConfirmCash() {
         val t = ticket ?: return
-        binding.methodRow.visibility = View.GONE
+        hideMethods()
         binding.againRow.visibility = View.GONE
         binding.confirmCashButton.text = BoothView.TakePayment(t).cashButton
         binding.confirmCashButton.visibility = View.VISIBLE
@@ -288,7 +335,8 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
     private fun startCard() {
         val t = ticket ?: return
         val attempt = tap.tap(session.username, t.id, PayMethod.CARD) ?: return
-        binding.methodRow.visibility = View.GONE
+        onTerminal = false
+        hideMethods()
         binding.againRow.visibility = View.GONE
         binding.message.setText(R.string.starting_card)
         BackendClient.startCard(session, attempt) { reply, outcome ->
@@ -313,14 +361,113 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         }
     }
 
-    /** Follow one card payment until the backend says how it ended. */
-    private fun follow(paymentId: String, url: String?, resumed: Boolean) {
+    // ------------------------------------------------------------ card on terminal (TERM-1)
+
+    /** Our server sends the fee to this booth's terminal. The same key on a retry: never a second payment. */
+    private fun startTerminal() {
+        val t = ticket ?: return
+        val attempt = tap.tap(session.username, t.id, PayMethod.TERMINAL) ?: return
+        onTerminal = true
+        hideMethods()
+        binding.againRow.visibility = View.GONE
+        binding.nextButton.visibility = View.GONE
+        binding.message.setText(R.string.sending_to_terminal)
+        BackendClient.startTerminal(session, attempt) { reply, outcome ->
+            tap.answered(attempt, outcome)
+            binding.nextButton.visibility = View.VISIBLE
+            when (reply) {
+                PayReply.SignInAgain -> openSignIn(ended = true)
+                is PayReply.Ok ->
+                    if (reply.paymentId == null) showAgain(TERMINAL_START_SERVER_ERROR)
+                    else {
+                        follow(reply.paymentId, null, resumed = false, terminal = true)
+                        // The start already answers with the payment as a poll does: shown now, and asked again at once.
+                        show(reply.paymentId, PollReply.Ok(reply.status, reply.ticket, reply.provider, reply.terminal))
+                    }
+                is PayReply.Refused ->
+                    if (reply.pendingPaymentId != null) follow(reply.pendingPaymentId, null, resumed = true, terminal = true)
+                    else showAgain(reply.message)
+                PayReply.NoConnection -> showAgain(TERMINAL_START_NO_CONNECTION)
+                PayReply.ServerError -> showAgain(TERMINAL_START_SERVER_ERROR)
+            }
+        }
+    }
+
+    /** The SAME payment to the terminal once more. The server asks Paystack first, and may answer that it has ended. */
+    private fun sendAgain() {
+        val id = cardPaymentId ?: return
+        if (busy) return
+        busy = true
+        binding.sendAgainButton.isEnabled = false
+        binding.message.setText(R.string.sending_again)
+        BackendClient.resendTerminal(session, id) { reply ->
+            busy = false
+            binding.sendAgainButton.isEnabled = true
+            if (reply == ResendReply.SignInAgain) return@resendTerminal openSignIn(ended = true)
+            if (cardPaymentId != id) return@resendTerminal
+            binding.message.text = resendMessage(reply).orEmpty()
+            if (reply is ResendReply.Ok) show(id, reply.payment)
+        }
+    }
+
+    /**
+     * What the server offers here, and (when this screen has just been opened)
+     * the operator's own terminal payment, open or just ended. Without an
+     * answer it is asked again: an open payment must be found.
+     */
+    private fun askOptions(resume: Boolean) {
+        handler.removeCallbacks(askAgain)
+        BackendClient.options(session) { reply ->
+            if (isDestroyed) return@options
+            if (reply == OptionsReply.SignInAgain) return@options openSignIn(ended = true)
+            if (reply is OptionsReply.Ok) {
+                offer = reply.terminal
+                showOffer()
+                if (resume) resume(reply.current)
+            }
+            if (reply == OptionsReply.NoAnswer && resume) handler.postDelayed(askAgain, POLL_EVERY_MS)
+        }
+    }
+
+    private fun resume(current: CurrentPayment?) {
+        // A payment tapped meanwhile finds the open one by itself (409 names it).
+        if (cardPaymentId != null || tap.inFlight) return
+        val untouched = ticket == null && !busy && binding.resultCard.visibility != View.VISIBLE
+        when (val r = resumeOf(current, seenEnded)) {
+            is Resume.Follow -> {
+                follow(r.paymentId, null, resumed = true, terminal = true)
+                show(r.paymentId, PollReply.Ok("PENDING", current?.ticket, null, current?.terminal))
+            }
+            is Resume.Paid -> if (untouched) {
+                seenEnded = current?.id
+                hideKeyboard()
+                showTicket(r.ticket, BoothView.Paid(r.ticket))
+            }
+            is Resume.Ended -> if (untouched) {
+                seenEnded = current?.id
+                hideKeyboard()
+                showEnded(r.ticket, r.message, r.again)
+            }
+            Resume.Nothing -> Unit
+        }
+    }
+
+    // ------------------------------------------------------------ follow a payment (online or terminal)
+
+    /** Follow one payment until the backend says how it ended. */
+    private fun follow(paymentId: String, url: String?, resumed: Boolean, terminal: Boolean = false) {
         cardPaymentId = paymentId
+        onTerminal = terminal
+        hideKeyboard()
+        binding.resultCard.visibility = View.VISIBLE
+        binding.terminalWarning.visibility = View.GONE
+        binding.terminalText.visibility = View.GONE
+        binding.sendAgainButton.visibility = View.GONE
         checkoutUrl = checkoutToOpen(url)
         waitStartedAt = SystemClock.elapsedRealtime()
         binding.scanLayout.visibility = View.GONE
         binding.takePaymentButton.visibility = View.GONE
-        binding.methodRow.visibility = View.GONE
+        hideMethods()
         binding.confirmCashButton.visibility = View.GONE
         binding.againRow.visibility = View.GONE
         binding.nextButton.visibility = View.GONE
@@ -330,7 +477,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         binding.waitingText.text = CardView.Waiting(false, false).text
         binding.transferWarning.visibility = View.GONE
         binding.message.text = if (resumed) getString(R.string.resuming_card) else ""
-        if (!resumed) openCheckout()
+        if (!resumed && !terminal) openCheckout()
         startPolling()
     }
 
@@ -347,6 +494,8 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
 
     /** The payment reached a resting state (or the screen is going): the sheet goes. */
     private fun closeSheet() {
+        forceQuestion?.dismiss()
+        forceQuestion = null
         sheet?.dismiss()
         sheet = null
     }
@@ -364,34 +513,86 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
 
     private fun pollOnce() {
         val id = cardPaymentId ?: return stopPolling()
+        if (!gate.begin()) return
         BackendClient.payment(session, id) { reply ->
-            if (cardPaymentId != id || !polling) return@payment
-            val view = cardView(reply, SystemClock.elapsedRealtime() - waitStartedAt)
+            gate.answered()
+            if (!polling) return@payment
+            // Another payment is followed by now: its first question waited for this answer.
+            if (cardPaymentId != id) return@payment startPolling()
+            if (reply == PollReply.SignInAgain) return@payment openSignIn(ended = true)
             if (reply is PollReply.NotFound) {
-                endCard(getString(R.string.card_elsewhere), offerAgain = false)
+                endCard(getString(if (onTerminal) R.string.terminal_elsewhere else R.string.card_elsewhere), offerAgain = false)
                 return@payment
             }
-            if (reply is PollReply.Ok) showTransferWarning(reply.provider)
-            when (view) {
-                is CardView.Waiting -> {
-                    binding.waitingText.text = view.text
-                    binding.cancelPaymentButton.visibility = if (view.cancelOffered) View.VISIBLE else View.GONE
-                    // A poll answered: an earlier "cannot reach" no longer stands.
-                    if (binding.message.text.toString() == POLL_NO_CONNECTION || binding.message.text.toString() == POLL_SERVER_ERROR) {
-                        binding.message.text = ""
-                    }
-                }
-                is CardView.Paid -> {
-                    stopPolling()
-                    closeSheet()
-                    cardPaymentId = null
-                    showTicket(view.ticket, BoothView.Paid(view.ticket))
-                }
-                is CardView.Ended -> endCard(view.message, offerAgain = true)
-                is CardView.Problem -> binding.message.text = view.message
+            val view = show(id, reply)
+            if (keepsPolling(view) && polling) {
+                handler.removeCallbacks(poll)
+                handler.postDelayed(poll, POLL_EVERY_MS)
             }
-            if (keepsPolling(view) && polling) handler.postDelayed(poll, POLL_EVERY_MS)
         }
+    }
+
+    /** One answer about the followed payment, on the screen. */
+    private fun show(id: String, reply: PollReply): CardView {
+        val view = paymentView(reply, SystemClock.elapsedRealtime() - waitStartedAt)
+        if (reply is PollReply.Ok) {
+            // The open payment may be the other kind than the button that found it (409): the answer says which.
+            onTerminal = reply.terminal != null
+            showTransferWarning(reply.provider)
+        }
+        when (view) {
+            is CardView.Waiting -> {
+                binding.waitingText.text = view.text
+                binding.cancelPaymentButton.visibility = if (view.cancelOffered) View.VISIBLE else View.GONE
+                clearPollProblem()
+            }
+            is CardView.OnTerminal -> {
+                // The payment's own ticket (it may be another one than was just scanned).
+                (reply as? PollReply.Ok)?.ticket?.let(::showWhich)
+                banner(getString(R.string.unpaid), R.color.bad, keepMessage = true)
+                binding.waitingText.text = view.waiting.title
+                binding.terminalText.text = view.waiting.body
+                binding.terminalText.visibility = View.VISIBLE
+                binding.terminalWarning.text = TERMINAL_WAIT_WARNING
+                binding.terminalWarning.visibility = View.VISIBLE
+                binding.sendAgainButton.visibility = if (view.waiting.sendAgainOffered) View.VISIBLE else View.GONE
+                binding.cancelPaymentButton.visibility = if (view.waiting.cancelOffered) View.VISIBLE else View.GONE
+                clearPollProblem()
+            }
+            is CardView.Paid -> showPaid(view.ticket)
+            is CardView.Ended -> {
+                if (onTerminal) seenEnded = id
+                val t = (reply as? PollReply.Ok)?.ticket?.takeIf { onTerminal }
+                endCard(view.message, offerAgain = view.again)
+                if (t != null) showEnded(t, view.message, view.again)
+            }
+            is CardView.Problem -> binding.message.text = view.message
+        }
+        return view
+    }
+
+    /** A poll answered: an earlier "cannot reach" no longer stands. */
+    private fun clearPollProblem() {
+        val shown = binding.message.text.toString()
+        if (shown == POLL_NO_CONNECTION || shown == POLL_SERVER_ERROR) binding.message.text = ""
+    }
+
+    private fun showPaid(t: BoothTicket) {
+        if (onTerminal) seenEnded = cardPaymentId
+        stopPolling()
+        closeSheet()
+        cardPaymentId = null
+        showTicket(t, BoothView.Paid(t))
+    }
+
+    /** A terminal payment that ended without paying this ticket: the ticket as it is now, why, and the ways to pay. */
+    private fun showEnded(t: BoothTicket, message: String, again: Boolean) {
+        showTicket(t, boothView(t))
+        if (!again) return run { binding.message.text = message }
+        // An expired or used ticket is refused by its own view; only an unpaid one is offered again.
+        if (t.state != "UNPAID") return run { binding.message.text = message }
+        binding.takePaymentButton.visibility = View.GONE
+        showAgain(message)
     }
 
     /** TRANSFER-1: the decided warning, while a Monnify payment (card or transfer) waits. */
@@ -411,9 +612,11 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         if (offerAgain) showAgain(message) else binding.message.text = message
     }
 
-    /** After a card payment ended without paying: Try card again (a NEW attempt) or Take cash. */
+    /** After an online or terminal payment ended without paying: a way to pay again (a NEW attempt) or Take cash. */
     private fun showAgain(message: String) {
         binding.message.text = message
+        showOffer()
+        binding.tryCardAgainButton.setText(if (onTerminal) R.string.pay_online else R.string.try_card_again)
         binding.againRow.visibility = if (ticket != null) View.VISIBLE else View.GONE
     }
 
@@ -428,25 +631,32 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         BackendClient.cancelPayment(session, id, force) { reply ->
             busy = false
             binding.cancelPaymentButton.isEnabled = true
-            when (val view = cancelView(reply)) {
-                is CancelView.Ended -> endCard(view.message, offerAgain = true)
-                is CancelView.Paid -> {
-                    stopPolling()
-                    closeSheet()
-                    cardPaymentId = null
-                    showTicket(view.ticket, BoothView.Paid(view.ticket))
+            if (reply == CancelReply.SignInAgain) return@cancelPayment openSignIn(ended = true)
+            // A poll saw it end while this was on its way: that is on the screen already.
+            if (cardPaymentId != id) return@cancelPayment
+            when (val view = cancelView(reply, onTerminal)) {
+                is CancelView.Ended -> {
+                    if (onTerminal) seenEnded = id
+                    endCard(view.message, offerAgain = true)
                 }
+                is CancelView.Paid -> showPaid(view.ticket)
                 is CancelView.StillWaiting -> binding.message.text = view.message
                 is CancelView.ConfirmForce -> {
                     binding.message.text = view.warning
-                    AlertDialog.Builder(this)
+                    if (isFinishing || isDestroyed) return@cancelPayment
+                    forceQuestion = AlertDialog.Builder(this)
                         .setTitle(R.string.cannot_confirm_title)
                         .setMessage(view.warning)
-                        .setPositiveButton(R.string.cancel_anyway) { _, _ -> cancel(force = true) }
+                        .setPositiveButton(R.string.cancel_anyway) { _, _ -> if (cardPaymentId == id) cancel(force = true) }
                         .setNegativeButton(R.string.keep_waiting, null)
                         .show()
                 }
             }
         }
+    }
+
+    companion object {
+        /** TERM-1: the ended terminal payment this run of the app has already shown (its id only, in memory only). */
+        private var seenEnded: String? = null
     }
 }

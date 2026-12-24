@@ -156,6 +156,16 @@
                         android:text="@string/pay_online" />
                 </LinearLayout>
 
+                <!-- TERM-1: only when the server offers it; its text (with TEST or LIVE) comes from terminalButton().
+                     Below the row, so that it never moves Cash or Pay online when it appears. -->
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/terminalButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:minHeight="72dp"
+                    android:visibility="gone" />
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/confirmCashButton"
                     android:layout_width="match_parent"
@@ -190,6 +200,32 @@
                         android:textStyle="bold"
                         android:visibility="gone" />
 
+                    <!-- TERM-1: a payment on the card terminal (TerminalRules.kt). -->
+                    <TextView
+                        android:id="@+id/terminalText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="@style/TextAppearance.QrPark.Body"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/terminalWarning"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:textAppearance="@style/TextAppearance.QrPark.Body"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/sendAgainButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/send_again"
+                        android:visibility="gone" />
+
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/openCheckoutButton"
                         style="@style/Widget.QrPark.Button.Outlined"
@@ -216,6 +252,13 @@
                     android:layout_marginTop="12dp"
                     android:orientation="vertical"
                     android:visibility="gone">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/tryTerminalAgainButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
+                        android:visibility="gone" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/tryCardAgainButton"

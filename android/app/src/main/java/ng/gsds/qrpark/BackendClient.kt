@@ -106,6 +106,10 @@ object BackendClient {
     fun startCard(session: Session, attempt: OpenPayment, then: (PayReply, PayOutcome) -> Unit) =
         pay(session, "/payments/card", attempt, then)
 
+    /** TERM-1: our server sends the ticket's fee to this booth's own card terminal. The app names neither. */
+    fun startTerminal(session: Session, attempt: OpenPayment, then: (PayReply, PayOutcome) -> Unit) =
+        pay(session, "/payments/terminal", attempt, then)
+
     private fun pay(session: Session, path: String, attempt: OpenPayment, then: (PayReply, PayOutcome) -> Unit) {
         val body = JSONObject().put("ticketId", attempt.ticketId).put("idempotencyKey", attempt.key)
         authed(session, "POST", path, body) { reply ->
@@ -122,7 +126,10 @@ object BackendClient {
                     // Held in memory by the booth screen, opened only if it is Paystack's https checkout.
                     checkoutUrl = json.optStringOrNull("authorizationUrl"),
                     provider = json.optStringOrNull("provider"),
+                    terminal = json.optJSONObject("terminal")?.let(::terminalOf),
                 )
+                attempt.method == PayMethod.TERMINAL ->
+                    terminalStartReply(reply.status, reply.message, json?.optStringOrNull("pendingPaymentId"))
                 reply.status == 503 && paymentId != null -> PayReply.Ok("PENDING", null, paymentId, null)
                 reply.status in 400..499 || reply.status == 502 ->
                     PayReply.Refused(reply.status, reply.message, json?.optStringOrNull("pendingPaymentId"))
@@ -138,13 +145,46 @@ object BackendClient {
             then(
                 when {
                     reply.status == null -> PollReply.NoConnection
+                    reply.status == 401 -> PollReply.SignInAgain
                     reply.status == 404 -> PollReply.NotFound
-                    reply.ok && json != null -> PollReply.Ok(
-                        json.optString("status"),
-                        json.optJSONObject("ticket")?.let(::summaryOf),
-                        json.optStringOrNull("provider"),
-                    )
+                    reply.ok && json != null -> pollOf(json)
                     else -> PollReply.ServerError
+                },
+            )
+        }
+
+    /** TERM-1: the SAME request to the same terminal once more. No body: there is nothing to choose. */
+    fun resendTerminal(session: Session, paymentId: String, then: (ResendReply) -> Unit) =
+        authed(session, "POST", "/payments/" + Uri.encode(paymentId) + "/terminal/resend", null) { reply ->
+            val json = reply.json()
+            then(
+                when {
+                    reply.status == null -> ResendReply.NoConnection
+                    reply.status == 401 -> ResendReply.SignInAgain
+                    reply.ok && json != null -> ResendReply.Ok(pollOf(json))
+                    reply.status in 400..499 || reply.status == 502 || reply.status == 503 -> ResendReply.Refused(reply.message)
+                    else -> ResendReply.ServerError
+                },
+            )
+        }
+
+    /** TERM-1: what this booth can offer, and the operator's own terminal payment that is open or has just ended. */
+    fun options(session: Session, then: (OptionsReply) -> Unit) =
+        authed(session, "GET", "/payments/options", null) { reply ->
+            val json = reply.json()
+            then(
+                when {
+                    reply.status == 401 -> OptionsReply.SignInAgain
+                    reply.ok && json != null -> OptionsReply.Ok(
+                        terminal = json.optJSONObject("terminal")?.let { TerminalOffer(it.optBoolean("offered", false), it.optStringOrNull("mode")) },
+                        current = json.optJSONObject("current")?.let { c ->
+                            c.optStringOrNull("id")?.let { id ->
+                                CurrentPayment(id, c.optString("status"), c.optJSONObject("ticket")?.let(::summaryOf), c.optJSONObject("terminal")?.let(::terminalOf))
+                            }
+                        },
+                    )
+                    reply.status in 400..499 -> OptionsReply.NotHere
+                    else -> OptionsReply.NoAnswer
                 },
             )
         }
@@ -156,6 +196,7 @@ object BackendClient {
             then(
                 when {
                     reply.status == null -> CancelReply.NoConnection
+                    reply.status == 401 -> CancelReply.SignInAgain
                     reply.ok && json != null -> CancelReply.Ok(
                         outcome = json.optString("outcome"),
                         forced = json.optBoolean("forced", false),
@@ -172,6 +213,22 @@ object BackendClient {
     }
 
     // ------------------------------------------------------------- parsing
+
+    /** A payment view (docs/api.md): what a poll and Send again answer. */
+    private fun pollOf(json: JSONObject) = PollReply.Ok(
+        json.optString("status"),
+        json.optJSONObject("ticket")?.let(::summaryOf),
+        json.optStringOrNull("provider"),
+        json.optJSONObject("terminal")?.let(::terminalOf),
+    )
+
+    private fun terminalOf(json: JSONObject) = TerminalInfo(
+        name = json.optStringOrNull("terminalName"),
+        sent = json.optStringOrNull("sentAt") != null,
+        delivered = json.optBoolean("delivered", false),
+        cancelInSeconds = json.optInt("cancelInSeconds", 0),
+        resendInSeconds = json.optInt("resendInSeconds", 0),
+    )
 
     /** A ticket summary (check, lookup, payment). It never carries the token. */
     fun summaryOf(json: JSONObject): BoothTicket? = try {

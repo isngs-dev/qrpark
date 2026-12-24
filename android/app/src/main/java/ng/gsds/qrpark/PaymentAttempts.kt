@@ -1,12 +1,12 @@
 package ng.gsds.qrpark
 
 /**
- * One cash or card attempt at the booth: its idempotency key, the ticket's id
+ * One cash, card or terminal attempt at the booth: its idempotency key, the ticket's id
  * (never its token), the method and the account. Stored encrypted
  * (SecureStore) so a retry and a restart send the same key: the backend then
  * returns the first payment instead of taking a second one.
  */
-enum class PayMethod { CASH, CARD }
+enum class PayMethod { CASH, CARD, TERMINAL }
 
 data class OpenPayment(val username: String, val key: String, val ticketId: String, val method: PayMethod)
 
@@ -16,7 +16,7 @@ interface PaymentAttemptStore {
     fun clear()
 }
 
-/** What one POST /payments/cash or /payments/card came to, for the key. */
+/** What one POST /payments/cash, /payments/card or /payments/terminal came to, for the key. */
 enum class PayOutcome {
     /** 2xx (the payment exists), or a 503 that names the payment it made. */
     Done,

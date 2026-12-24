@@ -59,6 +59,7 @@ fun paidBy(method: String?): String = when (method) {
     "CASH" -> "Paid in cash"
     "CARD" -> "Paid by card"
     "TRANSFER" -> "Paid by transfer"
+    "TERMINAL" -> "Paid on terminal"
     else -> "Paid"
 }
 
@@ -101,6 +102,8 @@ sealed interface PayReply {
         val checkoutUrl: String? = null,
         /** TRANSFER-1: PAYSTACK or MONNIFY (display only: the transfer warning). */
         val provider: String? = null,
+        /** TERM-1: set for a card terminal payment. */
+        val terminal: TerminalInfo? = null,
     ) : PayReply
 
     /** 4xx (and 502): [pendingPaymentId] when an online payment for this ticket or operator is in progress. */
@@ -137,7 +140,8 @@ const val CANCEL_AFTER_MS = 60_000L
 const val NOT_CONFIRMED_AFTER_MS = 60_000L
 
 sealed interface PollReply {
-    data class Ok(val status: String, val ticket: BoothTicket?, val provider: String? = null) : PollReply
+    data class Ok(val status: String, val ticket: BoothTicket?, val provider: String? = null, val terminal: TerminalInfo? = null) : PollReply
+    data object SignInAgain : PollReply
     data object NotFound : PollReply
     data object NoConnection : PollReply
     data object ServerError : PollReply
@@ -163,8 +167,12 @@ sealed interface CardView {
     data class Waiting(val notConfirmedYet: Boolean, val cancelOffered: Boolean) : CardView {
         val text: String get() = if (notConfirmedYet) "Not confirmed yet — still checking" else "Waiting for the payment to be confirmed…"
     }
+    /** TERM-1: waiting for the customer at the card terminal (TerminalRules.kt). */
+    data class OnTerminal(val waiting: TerminalWaiting) : CardView
     data class Paid(val ticket: BoothTicket) : CardView
-    data class Ended(val message: String) : CardView
+
+    /** [again]: offer the ways to pay once more (not for a ticket that is already paid). */
+    data class Ended(val message: String, val again: Boolean = true) : CardView
     data class Problem(val message: String, val keepPolling: Boolean) : CardView
 }
 
@@ -183,10 +191,12 @@ fun cardView(reply: PollReply, waitedMs: Long): CardView = when (reply) {
     PollReply.NotFound -> CardView.Problem(POLL_NOT_FOUND, keepPolling = false)
     PollReply.NoConnection -> CardView.Problem(POLL_NO_CONNECTION, keepPolling = true)
     PollReply.ServerError -> CardView.Problem(POLL_SERVER_ERROR, keepPolling = true)
+    // The screen goes to sign-in; the payment is looked up again after it.
+    PollReply.SignInAgain -> CardView.Problem("Your session has ended. Sign in again.", keepPolling = false)
 }
 
 fun keepsPolling(view: CardView): Boolean = when (view) {
-    is CardView.Waiting -> true
+    is CardView.Waiting, is CardView.OnTerminal -> true
     is CardView.Problem -> view.keepPolling
     is CardView.Paid, is CardView.Ended -> false
 }
@@ -202,6 +212,7 @@ sealed interface CancelReply {
     /** 503: the gateway could not be reached; the operator may confirm a forced cancel. */
     data object CannotConfirm : CancelReply
     data class Refused(val message: String) : CancelReply
+    data object SignInAgain : CancelReply
     data object NoConnection : CancelReply
     data object ServerError : CancelReply
 }
@@ -225,14 +236,20 @@ sealed interface CancelView {
 
 private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.UK).withZone(ZoneId.of("Africa/Lagos"))
 
-fun cancelView(reply: CancelReply): CancelView = when (reply) {
+fun cancelView(reply: CancelReply, onTerminal: Boolean = false): CancelView = when (reply) {
     is CancelReply.Ok -> when (reply.outcome) {
-        "CANCELLED" -> CancelView.Ended(if (reply.forced) CARD_CANCELLED_FORCED else CARD_CANCELLED)
+        "CANCELLED" -> CancelView.Ended(
+            if (onTerminal) (if (reply.forced) TERMINAL_CANCELLED_FORCED else TERMINAL_CANCELLED)
+            else (if (reply.forced) CARD_CANCELLED_FORCED else CARD_CANCELLED),
+        )
         "ALREADY_PAID" ->
             if (reply.ticket != null && reply.ticket.state == "PAID") CancelView.Paid(reply.ticket)
             else CancelView.StillWaiting("The gateway reports this payment paid. Checking the ticket…")
-        "FAILED" -> CancelView.Ended(CARD_FAILED)
-        "ALREADY_ENDED" -> CancelView.Ended(if (reply.paymentStatus == "FAILED") CARD_FAILED else CARD_ABANDONED)
+        "FAILED" -> CancelView.Ended(if (onTerminal) TERMINAL_FAILED else CARD_FAILED)
+        "ALREADY_ENDED" -> CancelView.Ended(
+            if (reply.paymentStatus == "FAILED") (if (onTerminal) TERMINAL_FAILED else CARD_FAILED)
+            else (if (onTerminal) TERMINAL_ABANDONED else CARD_ABANDONED),
+        )
         else -> CancelView.StillWaiting(CANCEL_SERVER_ERROR)
     }
     is CancelReply.TooEarly -> CancelView.StillWaiting(
@@ -244,8 +261,9 @@ fun cancelView(reply: CancelReply): CancelView = when (reply) {
             }
         } ?: "Cancel is not allowed yet.",
     )
-    CancelReply.CannotConfirm -> CancelView.ConfirmForce(CANNOT_CONFIRM_WARNING)
+    CancelReply.CannotConfirm -> CancelView.ConfirmForce(if (onTerminal) TERMINAL_CANNOT_CONFIRM else CANNOT_CONFIRM_WARNING)
     is CancelReply.Refused -> CancelView.StillWaiting(reply.message)
+    CancelReply.SignInAgain -> CancelView.StillWaiting("Your session has ended. Sign in again.")
     CancelReply.NoConnection -> CancelView.StillWaiting(CANCEL_NO_CONNECTION)
     CancelReply.ServerError -> CancelView.StillWaiting(CANCEL_SERVER_ERROR)
 }
