@@ -664,8 +664,11 @@ sudo, so the backup runs the script directly (the same script the
   docker compose -f compose.prod.yml up -d api portal
   echo "$(date -u +%FT%TZ) <OLD> (rollback)" >> ~/deployed-tags.log
   ```
-  Only `up -d api portal` here, never a bare `up -d`: that also runs the
-  `migrate` service of `<OLD>`, whose migration folder lacks the new ones.
+  Always both, never one alone. `up -d api portal` also runs the `migrate`
+  service of `<OLD>` first, because the api depends on it. Its migration folder
+  lacks the new ones, and that is harmless: it says "No pending migrations to
+  apply." and changes nothing. After a migration that FAILED it refuses to run,
+  and the api does not start: use the full restore.
 - **Full restore**, otherwise: put the old APKs back on the devices if the
   release changed them; stop the api and portal; keep the abandoned database
   (`pg_dump` to `failed-deploy-<NEW>-<stamp>.dump`); drop and recreate
