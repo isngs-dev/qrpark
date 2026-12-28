@@ -10,6 +10,14 @@
         android:name="android.hardware.camera.any"
         android:required="false" />
 
+    <!-- TERM-2. Not a permission: lets the app see whether Paystack's own
+         terminal app is on this device (Android 11+ package visibility), so that
+         the booth can open it for a payment our server made (PaystackApp.kt).
+         Without it, or without that app, the server pushes the payment. -->
+    <queries>
+        <package android:name="com.paystack.pos" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

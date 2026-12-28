@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { bootTestApp, type TestApp } from '../test-support/app';
 import { addBoothOperator, agePayment, clearPending, newKey, startCard } from '../test-support/payments';
 import { as, makeTicket } from '../test-support/tickets';
+import { LockService } from '../lock/lock.service';
 import { SettlementService } from './settlement.service';
 
 /**
@@ -634,4 +635,96 @@ test('O11 no reference, request code or token in any log line of an opened payme
   await settlement.verifyAndApply(payment.reference);
   assert.ok(t.logs.some((l) => l.includes(payment.reference) && l.includes('to be opened by the app')));
   for (const secret of [payment.terminalOfflineRef!, payment.gatewayReference!, ticket.token]) assert.ok(!t.logs.some((l) => l.includes(secret)));
+});
+
+// ------------------------------------- TERM-2 step 2: the operator is back in the booth app
+
+const back = (id: string, user = booth()) => as(t, user, 'POST', `/payments/${id}/terminal/check`, {});
+const asked = (reference: string) => t.terminal.calls.filter((c) => c === `verify ${reference}`).length;
+
+test('R1 back in the app: Paystack is asked at once; paid there is SUCCESS and PAID in the same answer', async () => {
+  const { payment, ticket } = await opened();
+  const waiting = await back(payment.id);
+  assert.deepEqual([waiting.status, waiting.body.status, asked(payment.reference)], [200, 'PENDING', 1]);
+  assert.equal(waiting.body.terminal.offlineReference, payment.terminalOfflineRef);
+  assert.equal((await ticketRow(ticket.id)).paymentStatus, 'UNPAID');
+  await clearPending(t, booth());
+  const paid = await opened();
+  t.terminal.pay(paid.payment);
+  const res = await back(paid.payment.id);
+  assert.deepEqual([res.status, res.body.status, res.body.ticket.paymentStatus, asked(paid.payment.reference)], [200, 'SUCCESS', 'PAID', 1]);
+  assert.equal(pushes().length, 0, 'asking sends nothing to the terminal');
+});
+
+test('R2 at most once in 5 seconds for one payment, however many ask together; the next payment has its own count', async () => {
+  const { payment } = await opened();
+  const many = await Promise.all([back(payment.id), back(payment.id), back(payment.id), back(payment.id)]);
+  assert.deepEqual(many.map((r) => [r.status, r.body.status]), Array(4).fill([200, 'PENDING']));
+  assert.equal(asked(payment.reference), 1);
+  t.terminal.pay(payment);
+  assert.equal((await back(payment.id)).body.status, 'PENDING', 'too soon: the answer is what we know, not an error');
+  await new Promise((r) => setTimeout(r, 5200));
+  assert.equal((await back(payment.id)).body.status, 'SUCCESS');
+  assert.equal(asked(payment.reference), 2);
+  const next = await opened();
+  await back(next.payment.id);
+  assert.equal(asked(next.payment.reference), 1);
+});
+
+test('R3 only the operator\'s own terminal payment: anyone else\'s, a Pay online payment or a bad id is 404 and asks nothing', async () => {
+  const { payment } = await opened();
+  t.terminal.pay(payment);
+  const other = await addBoothOperator(t, `bk.${Date.now()}`);
+  assert.equal((await back(payment.id, other.id)).status, 404);
+  assert.equal((await back(payment.id, t.users.admin.id)).status, 403);
+  assert.equal((await back('nonsense')).status, 404);
+  assert.deepEqual([asked(payment.reference), (await row(payment.id)).status], [0, 'PENDING']);
+  await clearPending(t, booth());
+  const card = await startCard(t, booth(), { ticketId: (await makeTicket(t)).id });
+  assert.equal((await back(card.body.id)).status, 404);
+});
+
+test('R4 a payment that ended is only shown: nothing is asked, nothing changes (the 24-hour re-check goes on by itself)', async () => {
+  const { payment, ticket } = await opened();
+  await t.prisma.payment.update({ where: { id: payment.id }, data: { status: 'ABANDONED' } });
+  t.terminal.pay(payment);
+  const res = await back(payment.id);
+  assert.deepEqual([res.status, res.body.status, res.body.terminal.offlineReference, asked(payment.reference)], [200, 'ABANDONED', null, 0]);
+  assert.equal((await ticketRow(ticket.id)).paymentStatus, 'UNPAID');
+});
+
+test('R5 no answer from Paystack changes nothing, even past the payment window', async () => {
+  const { payment, ticket } = await opened();
+  await agePayment(t, payment.id, 6);
+  t.terminal.silent = true;
+  const res = await back(payment.id);
+  assert.deepEqual([res.status, res.body.status, asked(payment.reference)], [200, 'PENDING', 1]);
+  const now = await row(payment.id);
+  assert.deepEqual([now.status, now.attentionReason, now.paidAt], ['PENDING', null, null]);
+  assert.equal((await ticketRow(ticket.id)).paymentStatus, 'UNPAID');
+});
+
+test('R6 another amount is not ours: never PAID, on the attention list, as by the timer', async () => {
+  const { payment, ticket } = await opened();
+  Object.assign(t.terminal.request(payment), { paid: true, status: 'success', pending_amount: 0, amount: payment.amountKobo - 100 });
+  const res = await back(payment.id);
+  assert.equal(res.status, 200);
+  assert.notEqual(res.body.status, 'SUCCESS');
+  assert.ok((await row(payment.id)).attentionReason);
+  assert.equal((await ticketRow(ticket.id)).paymentStatus, 'UNPAID');
+});
+
+test('R7 without Redis nothing is asked and nothing fails: the timer still asks', async () => {
+  const url = process.env.REDIS_URL;
+  process.env.REDIS_URL = 'redis://127.0.0.1:1';
+  const lock = new LockService();
+  try {
+    assert.equal(await lock.once('payment:check:x', 5000), false);
+  } finally {
+    process.env.REDIS_URL = url;
+    await lock.onModuleDestroy();
+  }
+  const real = t.app.get(LockService);
+  const id = randomBytes(8).toString('hex');
+  assert.deepEqual([await real.once(`test:${id}`, 5000), await real.once(`test:${id}`, 5000)], [true, false]);
 });

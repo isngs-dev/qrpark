@@ -109,6 +109,8 @@ const ROUTES: Record<string, Access> = {
   'POST /payments/terminal': PAYMENT,
   'GET /payments/options': PAYMENT,
   'POST /payments/:id/terminal/resend': PAYMENT,
+  // TERM-2: back in the booth app; asks Paystack, at most once in 5 seconds.
+  'POST /payments/:id/terminal/check': PAYMENT,
   'GET /payments/:id': PAYMENT,
   'POST /payments/:id/cancel': PAYMENT,
   'POST /paystack/webhook': 'SIGNED',

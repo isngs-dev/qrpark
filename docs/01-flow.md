@@ -100,22 +100,32 @@ validated; the same QR; audited (who reprinted, who issued it).
      **Take cash**. Every cancel is recorded with the operator. A card payment
      that Paystack confirms after a cancel still makes the ticket PAID (or is
      recorded as a duplicate to refund, if cash was taken).
-   - **Card on terminal** (TERM-1; the button is there only when the server
+   - **Card on terminal** (TERM-1, TERM-2; the button is there only when the server
      offers it: the admin has switched it on and the booth has a terminal; it
-     says TEST or LIVE): the server sends the amount to the booth's own Paystack
-     terminal and the customer pays there, in Paystack's app. The ticket becomes
-     PAID only when Paystack's verify answer says exactly this amount was paid;
-     the terminal's screen and its receipt are never proof. **Send again**
+     says TEST or LIVE): the server makes a payment request for the fee. When the
+     app runs on the terminal itself, beside Paystack's app, that same tap opens
+     Paystack's app for this request, with the server's own amount; nothing is
+     pushed. When Paystack's app is not on the device, the server pushes the
+     request to the booth's terminal instead. The customer pays in Paystack's
+     app. The ticket becomes PAID only when Paystack's verify answer says exactly
+     this amount was paid; the terminal's screen and its receipt are never proof. **Send again**
      sends the same request, never a second one. **Cancel** works as above, but
      never while the terminal is busy ("Cancel it on the terminal first"); if
      Paystack or the terminal does not answer, nothing changes unless the
      operator confirms "cancel anyway", which is recorded. **Send
      again** is offered when the terminal has not received it after 10 seconds,
      and with **Cancel payment** after 60 seconds, both by the server's clock.
-     Paystack's app may cover ours or outlive it: our app opens nothing and reads
-     nothing from it, asks the server at once when it comes back, and when it is
-     opened again (closed by Android, or signed in again) shows the open payment,
-     or how it ended. If the server cannot be reached when it is started, the
+     **Back from Paystack's app**, our app asks the server at once, and the
+     server asks Paystack (at most once in 5 seconds). What Paystack's app
+     answered on the device is never proof and is not read; only that it
+     answered, closed or did not open chooses the words. If it did not open, or
+     closed without an answer: **Open Paystack again** or **Send to terminal**
+     (the push), both the same payment. After an answer the app waits for the
+     server, and offers them again only after 60 seconds. Paystack's app opens
+     only on a tap, never by itself.
+     Paystack's app may cover ours or outlive it: when our app is opened again
+     (closed by Android, or signed in again) it shows the open payment, or how it
+     ended. If the server cannot be reached when it is started, the
      screen says not to take cash; the same tap again starts no second payment.
 5. The customer keeps the same ticket and goes to the exit.
 

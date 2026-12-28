@@ -84,6 +84,11 @@
     <!-- TERM-1: card on terminal (the other texts are in TerminalRules.kt) -->
     <string name="sending_to_terminal">Sending to the card terminal…</string>
     <string name="send_again">Send again</string>
+    <!-- TERM-2: Paystack's app on this device -->
+    <string name="starting_on_terminal">Starting the card payment…</string>
+    <string name="open_paystack_again">Open Paystack again</string>
+    <string name="send_to_terminal">Send to terminal</string>
+    <string name="checking_payment">Checking the payment…</string>
     <string name="sending_again">Asking Paystack, then sending again…</string>
     <string name="terminal_elsewhere">Another operator\'s payment is open for this ticket or on this card terminal. Wait for it to end.</string>
     <string name="ticket_not_found">Ticket not found</string>

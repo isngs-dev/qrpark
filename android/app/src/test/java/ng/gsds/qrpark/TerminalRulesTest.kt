@@ -219,14 +219,15 @@ class TerminalRulesTest {
     // ------------------------------------------------ what the app never does
 
     @Test
-    fun `B16 no card data, no other app - it opens no payment app, reads no result, and sends no amount or terminal`() {
+    fun `B16 no card data - it sends no amount or terminal to our server, and only PaystackApp opens another app`() {
         val files = listOf("BoothActivity.kt", "TerminalRules.kt", "BackendClient.kt").associateWith(::code)
-        val forbidden = Regex("""startActivityForResult|registerForActivityResult|onActivityResult|getLaunchIntentForPackage|sendBroadcast|registerReceiver|bindService|(?i:\bpan\b|\bcvv\b|\bpin\b|cardNumber|IsoDep|NfcAdapter)""")
+        val forbidden = Regex("""startActivityForResult|onActivityResult|getLaunchIntentForPackage|sendBroadcast|registerReceiver|bindService|(?i:\bpan\b|\bcvv\b|\bpin\b|cardNumber|IsoDep|NfcAdapter)""")
         for ((name, src) in files) assertFalse(name, forbidden.containsMatchIn(src))
         val client = files.getValue("BackendClient.kt")
         assertEquals("two fields go out with a payment", 1, Regex("""put\("ticketId", attempt\.ticketId\)\.put\("idempotencyKey", attempt\.key\)""").findAll(client).count())
-        assertFalse(Regex("""put\("(amount\w*|terminal\w*|mode)"""").containsMatchIn(client))
-        assertEquals("Paystack's own codes are never read", false, Regex("""offline|request_?code|gatewayReference""", RegexOption.IGNORE_CASE).containsMatchIn(client))
+        assertFalse(Regex("""put\("(amount\w*|terminal\w*|mode|offline\w*)"""").containsMatchIn(client))
+        assertEquals("and one word when this app opens Paystack's", listOf("\"via\", \"app\""), Regex("""body\.put\(([^)]*)\)""").findAll(client).map { it.groupValues[1] }.toList())
+        assertFalse("Paystack's request code is never read", Regex("""request_?code|gatewayReference""", RegexOption.IGNORE_CASE).containsMatchIn(client))
     }
 
     @Test
@@ -236,6 +237,163 @@ class TerminalRulesTest {
         assertFalse(Regex("""^import android""", RegexOption.MULTILINE).containsMatchIn(rules))
         assertFalse(code("BoothActivity.kt").contains("onSaveInstanceState"))
     }
+
+    // ------------------------------------------------ TERM-2: Paystack's app on this device
+
+    private val request = OpenRequest(50_000, "4634337895939")
+    private fun here(cancelIn: Int = 41, resendIn: Int = 0, open: OpenRequest? = request, delivered: Boolean = false) =
+        TerminalInfo("Garki booth 1", sent = true, delivered = delivered, cancelInSeconds = cancelIn, resendInSeconds = resendIn, open = open)
+    private fun waitingAfter(back: Back?, i: TerminalInfo = here()) =
+        (paymentView(poll("PENDING", i = i), 0, back, opensHere = true) as CardView.OnTerminal).waiting
+
+    @Test
+    fun `P1 Paystack's app gets exactly the server's amount and reference, and nothing else`() {
+        assertEquals(request, openRequestOf(50_000, "4634337895939"))
+        assertEquals(request, openRequestOf(50_000L, "4634337895939"))
+        assertEquals("""{"amount":50000,"offlineReference":"4634337895939"}""", transactionJson(request))
+        val client = code("BackendClient.kt")
+        assertTrue("the payment's own two fields, as they came", client.contains("""openRequestOf(payment.opt("amountKobo"), json.optStringOrNull("offlineReference"))"""))
+        // Nobody else makes a request, and nobody changes one.
+        val made = sources().associate { it.name to Regex("""OpenRequest\((?!amountKobo|val )[^)]|\.copy\(""").findAll(strip(it.readText())).count() }.filterValues { it > 0 }
+        assertEquals(mapOf("TerminalRules.kt" to 1), made)
+    }
+
+    @Test
+    fun `P2 no amount or no reference, or an odd one, opens nothing`() {
+        for (amount in listOf(null, 0, -1, 50_000.0, "50000", 0L, Int.MAX_VALUE + 1L, true)) assertNull("$amount", openRequestOf(amount, "4634337895939"))
+        for (ref in listOf(null, "", " ", "12 34", "a\"b", "a\\b", "x\n", "1".repeat(101))) assertNull("$ref", openRequestOf(50_000, ref))
+        assertNull(toOpen("PENDING", here(open = null), starting = true))
+        assertNull(toOpen("PENDING", null, starting = false))
+    }
+
+    @Test
+    fun `P3 it starts by opening only when the server can and Paystack's app is here - else the server pushes, as before`() {
+        val offer = TerminalOffer(offered = true, mode = "test", canOpen = true)
+        assertTrue(startsByOpening(offer, paystackHere = true))
+        assertFalse("not installed", startsByOpening(offer, paystackHere = false))
+        assertFalse("an older server", startsByOpening(TerminalOffer(true, "test"), paystackHere = true))
+        assertFalse(startsByOpening(null, paystackHere = true))
+        val booth = code("BoothActivity.kt")
+        assertTrue(booth.contains("BackendClient.startTerminal(session, attempt, opening)"))
+        assertTrue(booth.contains("if (opening) openPaystack(toOpen(reply.status, reply.terminal, starting = true))"))
+        assertTrue(code("BackendClient.kt").contains("""if (opening) body.put("via", "app")"""))
+    }
+
+    @Test
+    fun `P4 only an open payment is opened - never one that ended, nor at the start one the terminal already has`() {
+        assertEquals(request, toOpen("PENDING", here(), starting = true))
+        for (s in listOf("SUCCESS", "ABANDONED", "FAILED", "DUPLICATE", "", "pending")) assertNull(s, toOpen(s, here(), starting = false))
+        assertNull(toOpen("PENDING", here(delivered = true), starting = true))
+        assertEquals("a tap on Open Paystack again", request, toOpen("PENDING", here(delivered = true), starting = false))
+    }
+
+    @Test
+    fun `P5 code 14 is an answer, NOT proof - with the server PENDING the screen waits, whatever came back`() {
+        assertEquals(Back.ANSWERED, backOf(14))
+        for (c in listOf(0, -1, 1, 12, 13, 15, 200)) assertEquals("$c", Back.CLOSED, backOf(c))
+        for (b in Back.values().toList() + null) for (ticketState in listOf("UNPAID", "PAID")) {
+            val v = paymentView(poll("PENDING", ticket(ticketState), here()), 0, b, opensHere = true)
+            assertTrue("$b", v is CardView.OnTerminal && v.waiting.body.contains("Not paid until this screen says Paid."))
+        }
+        // And the other way round: the server's SUCCESS is Paid, however Paystack's app closed.
+        for (b in Back.values()) assertTrue(paymentView(poll("SUCCESS", ticket("PAID", "TERMINAL"), here()), 0, b, true) is CardView.Paid)
+    }
+
+    @Test
+    fun `P6 it answered and the server still waits - checking, no cash, and not opened again before it is late`() {
+        val w = waitingAfter(Back.ANSWERED)
+        assertEquals("Checking with Paystack…", w.title)
+        assertFalse(w.openAgainOffered || w.sendAgainOffered || w.cancelOffered)
+        val late = waitingAfter(Back.ANSWERED, here(cancelIn = 0))
+        assertEquals("Not confirmed yet — still checking", late.title)
+        assertTrue(late.openAgainOffered && late.sendAgainOffered && late.cancelOffered)
+        assertEquals("If the terminal says approved, wait; do not take cash.", TERMINAL_WAIT_WARNING)
+    }
+
+    @Test
+    fun `P7 it did not open, or closed without an answer - said so, with both ways on, the push after the server's 10 seconds`() {
+        for ((b, title) in listOf(Back.NOT_OPENED to "Paystack's app did not open.", Back.CLOSED to "Paystack's app closed without an answer.")) {
+            val soon = waitingAfter(b, here(resendIn = 6))
+            assertEquals(title, soon.title)
+            assertTrue(soon.openAgainOffered)
+            assertFalse(soon.sendAgainOffered)
+            val w = waitingAfter(b)
+            assertTrue(w.openAgainOffered && w.sendAgainOffered && w.opensHere)
+            assertFalse(w.cancelOffered)
+            assertTrue(w.body.contains("the same payment, not a second one"))
+        }
+    }
+
+    @Test
+    fun `P8 opened and nothing heard, or this app was restarted - waiting, with Open Paystack again`() {
+        val w = waitingAfter(null)
+        assertEquals("Waiting for the payment on the terminal…", w.title)
+        assertTrue(w.body, w.body.contains("Ask the customer to pay ₦500.00 in Paystack's app."))
+        assertTrue(w.openAgainOffered)
+        assertFalse(w.sendAgainOffered)
+        // Nothing to open it with any more (the payment window is over), pushed after all, or no Paystack app here: the push's own screen.
+        for (v in listOf(waitingAfter(null, here(open = null)), waitingAfter(Back.PUSHED),
+            (paymentView(poll("PENDING", i = here()), 0, null, opensHere = false) as CardView.OnTerminal).waiting)) {
+            assertEquals("The terminal has not received it.", v.title)
+            assertTrue(v.sendAgainOffered)
+            assertFalse(v.openAgainOffered || v.opensHere)
+        }
+        assertEquals(TERMINAL_SENT_NOW, resendMessage(ResendReply.Ok(poll("PENDING")), opensHere = true))
+    }
+
+    @Test
+    fun `P9 opened on a tap only - coming back, polling, asking and restarting open nothing`() {
+        val booth = code("BoothActivity.kt")
+        fun body(name: String) = Regex("""fun $name\([\s\S]*?\n    \}""").find(booth)!!.value
+        for (name in listOf("onCreate", "onResume", "askPaystack", "pollOnce", "resume", "follow", "show", "sendAgain", "askOptions")) {
+            val opens = Regex("""openPaystack(Again)?\(|PaystackApp\.open|paystack\.launch""").findAll(body(name).replace("setOnClickListener { openPaystackAgain() }", "")).count()
+            assertEquals(name, 0, opens)
+        }
+        assertEquals("one place launches it", 1, Regex("""PaystackApp\.open\(""").findAll(booth).count())
+        assertEquals("the start's tap and Open Paystack again", 2, Regex("""(?<!fun )openPaystack\(""").findAll(booth).count())
+        assertEquals("only its button", 1, Regex("""(?<!fun )openPaystackAgain\(""").findAll(booth).count())
+        assertTrue("not from behind another screen", body("openPaystack").contains("isAtLeast(Lifecycle.State.RESUMED)) return"))
+        assertTrue("the server is asked first", body("openPaystackAgain").indexOf("BackendClient.checkTerminal(") in 0 until body("openPaystackAgain").indexOf("openPaystack(toOpen("))
+    }
+
+    @Test
+    fun `P10 coming back asks the server to ask Paystack, and so does a restart with an open payment`() {
+        val booth = code("BoothActivity.kt")
+        val onResume = Regex("""override fun onResume\(\)[\s\S]*?\n    \}""").find(booth)!!.value
+        assertTrue(onResume.contains("askPaystack()"))
+        val resume = Regex("""private fun resume\([\s\S]*?\n    \}""").find(booth)!!.value
+        assertTrue(resume.contains("askPaystack()"))
+        val ask = Regex("""private fun askPaystack\([\s\S]*?\n    \}""").find(booth)!!.value
+        assertTrue(ask, ask.contains("if (!onTerminal) return") && ask.contains("BackendClient.checkTerminal(session, id)"))
+        assertTrue("an answer about another payment is dropped", ask.contains("cardPaymentId != id"))
+    }
+
+    @Test
+    fun `P11 one file knows Paystack's app - its result's contents are never read, and its other operations are not used`() {
+        val knows = sources().filter { strip(it.readText()).contains("com.paystack") }.map { it.name }
+        assertEquals(listOf("PaystackApp.kt"), knows)
+        val app = code("PaystackApp.kt")
+        assertEquals(setOf("\"com.paystack.pos\"", "\"com.paystack.pos.TRANSACT\""), Regex("\"com[^\"]*\"").findAll(app).map { it.value }.toSet())
+        assertEquals(listOf("EXTRA_TRANSACT, transactionJson(input"), Regex("""putExtra\(([^)]*)\)""").findAll(app).map { it.groupValues[1] }.toList())
+        assertTrue(app.contains("override fun parseResult(resultCode: Int, intent: Intent?): Back = backOf(resultCode)"))
+        assertFalse(Regex("""get\w*Extra|\.extras|\.data\b|PARAMETERS|SETTINGS|JSONObject""").containsMatchIn(app))
+        // The reference: in memory, from the answer to the opening. Never stored, never shown.
+        val holds = sources().filter { strip(it.readText()).contains("offlineReference") }.map { it.name }.toSet()
+        assertEquals(setOf("TerminalRules.kt", "BackendClient.kt"), holds)
+        assertFalse(code("SecureStore.kt").contains("OpenRequest"))
+        for (b in Back.values().toList() + null) for (i in listOf(here(), here(cancelIn = 0))) assertFalse(waitingAfter(b, i).toString().contains("4634337895939"))
+    }
+
+    @Test
+    fun `P12 the manifest - one queries entry for Paystack's app, no new permission, the booth stays closed to other apps`() {
+        val m = File("src/main/AndroidManifest.xml").readText().replace(Regex("<!--[\\s\\S]*?-->"), "")
+        assertEquals(listOf("com.paystack.pos"), Regex("""<package android:name="([^"]*)"""").findAll(Regex("""<queries>[\s\S]*?</queries>""").find(m)!!.value).map { it.groupValues[1] }.toList())
+        assertEquals(listOf("android.permission.INTERNET", "android.permission.CAMERA"), Regex("""<uses-permission android:name="([^"]*)"""").findAll(m).map { it.groupValues[1] }.toList())
+        assertTrue(Regex("""android:name="\.BoothActivity" android:exported="false"""").containsMatchIn(m))
+    }
+
+    private fun sources() = File("src").walkTopDown().filter { it.extension == "kt" && !Regex("""src[/\\](test|androidTest)""").containsMatchIn(it.path) }.toList()
+    private fun strip(src: String) = src.replace(Regex("""/\*[\s\S]*?\*/"""), "").replace(Regex("""(?m)//.*$"""), "")
 
     private fun code(name: String) = File("src/main/java/ng/gsds/qrpark/$name").readText()
         .replace(Regex("""/\*[\s\S]*?\*/"""), "").replace(Regex("""(?m)//.*$"""), "")

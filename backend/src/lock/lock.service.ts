@@ -76,6 +76,20 @@ export class LockService implements OnModuleDestroy {
   }
 
   /**
+   * TERM-2 (new here, not from eparking): true for the first caller of `key`,
+   * false for every other one until ttlMs have passed. Not a lock: nothing is
+   * released. Without Redis it is false: the caller leaves out the extra work.
+   */
+  async once(key: string, ttlMs: number): Promise<boolean> {
+    try {
+      return (await this.redis().set(`once:${key}`, '1', 'PX', ttlMs, 'NX')) === 'OK';
+    } catch (error) {
+      this.logger.error(`REDIS_ONCE_UNAVAILABLE: ${(error as Error).message}`);
+      return false;
+    }
+  }
+
+  /**
    * Run `work` while holding `key`, or refuse.
    *
    * Throws ConflictException when someone else holds it, and

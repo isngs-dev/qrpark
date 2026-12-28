@@ -106,12 +106,16 @@ object BackendClient {
     fun startCard(session: Session, attempt: OpenPayment, then: (PayReply, PayOutcome) -> Unit) =
         pay(session, "/payments/card", attempt, then)
 
-    /** TERM-1: our server sends the ticket's fee to this booth's own card terminal. The app names neither. */
-    fun startTerminal(session: Session, attempt: OpenPayment, then: (PayReply, PayOutcome) -> Unit) =
-        pay(session, "/payments/terminal", attempt, then)
+    /**
+     * TERM-1: our server makes the payment for this booth's own card terminal and pushes it there. The app names
+     * neither amount nor terminal. TERM-2: [opening], this app opens Paystack's app itself, and nothing is pushed.
+     */
+    fun startTerminal(session: Session, attempt: OpenPayment, opening: Boolean, then: (PayReply, PayOutcome) -> Unit) =
+        pay(session, "/payments/terminal", attempt, then, opening)
 
-    private fun pay(session: Session, path: String, attempt: OpenPayment, then: (PayReply, PayOutcome) -> Unit) {
+    private fun pay(session: Session, path: String, attempt: OpenPayment, then: (PayReply, PayOutcome) -> Unit, opening: Boolean = false) {
         val body = JSONObject().put("ticketId", attempt.ticketId).put("idempotencyKey", attempt.key)
+        if (opening) body.put("via", "app")
         authed(session, "POST", path, body) { reply ->
             val json = reply.json()
             val paymentId = json?.optStringOrNull("paymentId")
@@ -126,7 +130,7 @@ object BackendClient {
                     // Held in memory by the booth screen, opened only if it is Paystack's https checkout.
                     checkoutUrl = json.optStringOrNull("authorizationUrl"),
                     provider = json.optStringOrNull("provider"),
-                    terminal = json.optJSONObject("terminal")?.let(::terminalOf),
+                    terminal = terminalOf(json),
                 )
                 attempt.method == PayMethod.TERMINAL ->
                     terminalStartReply(reply.status, reply.message, json?.optStringOrNull("pendingPaymentId"))
@@ -141,6 +145,21 @@ object BackendClient {
 
     fun payment(session: Session, paymentId: String, then: (PollReply) -> Unit) =
         authed(session, "GET", "/payments/" + Uri.encode(paymentId), null) { reply ->
+            val json = reply.json()
+            then(
+                when {
+                    reply.status == null -> PollReply.NoConnection
+                    reply.status == 401 -> PollReply.SignInAgain
+                    reply.status == 404 -> PollReply.NotFound
+                    reply.ok && json != null -> pollOf(json)
+                    else -> PollReply.ServerError
+                },
+            )
+        }
+
+    /** TERM-2: back from Paystack's app: the server asks Paystack now (at most once in 5 seconds) and answers as to a poll. */
+    fun checkTerminal(session: Session, paymentId: String, then: (PollReply) -> Unit) =
+        authed(session, "POST", "/payments/" + Uri.encode(paymentId) + "/terminal/check", null) { reply ->
             val json = reply.json()
             then(
                 when {
@@ -176,10 +195,10 @@ object BackendClient {
                 when {
                     reply.status == 401 -> OptionsReply.SignInAgain
                     reply.ok && json != null -> OptionsReply.Ok(
-                        terminal = json.optJSONObject("terminal")?.let { TerminalOffer(it.optBoolean("offered", false), it.optStringOrNull("mode")) },
+                        terminal = json.optJSONObject("terminal")?.let { TerminalOffer(it.optBoolean("offered", false), it.optStringOrNull("mode"), it.optBoolean("canOpen", false)) },
                         current = json.optJSONObject("current")?.let { c ->
                             c.optStringOrNull("id")?.let { id ->
-                                CurrentPayment(id, c.optString("status"), c.optJSONObject("ticket")?.let(::summaryOf), c.optJSONObject("terminal")?.let(::terminalOf))
+                                CurrentPayment(id, c.optString("status"), c.optJSONObject("ticket")?.let(::summaryOf), terminalOf(c))
                             }
                         },
                     )
@@ -219,16 +238,21 @@ object BackendClient {
         json.optString("status"),
         json.optJSONObject("ticket")?.let(::summaryOf),
         json.optStringOrNull("provider"),
-        json.optJSONObject("terminal")?.let(::terminalOf),
+        terminalOf(json),
     )
 
-    private fun terminalOf(json: JSONObject) = TerminalInfo(
-        name = json.optStringOrNull("terminalName"),
-        sent = json.optStringOrNull("sentAt") != null,
-        delivered = json.optBoolean("delivered", false),
-        cancelInSeconds = json.optInt("cancelInSeconds", 0),
-        resendInSeconds = json.optInt("resendInSeconds", 0),
-    )
+    /** The terminal part of a payment view, or null for another kind of payment. */
+    private fun terminalOf(payment: JSONObject): TerminalInfo? = payment.optJSONObject("terminal")?.let { json ->
+        TerminalInfo(
+            name = json.optStringOrNull("terminalName"),
+            sent = json.optStringOrNull("sentAt") != null,
+            delivered = json.optBoolean("delivered", false),
+            cancelInSeconds = json.optInt("cancelInSeconds", 0),
+            resendInSeconds = json.optInt("resendInSeconds", 0),
+            // TERM-2: the payment's own amount and reference, exactly as they came, or nothing.
+            open = openRequestOf(payment.opt("amountKobo"), json.optStringOrNull("offlineReference")),
+        )
+    }
 
     /** A ticket summary (check, lookup, payment). It never carries the token. */
     fun summaryOf(json: JSONObject): BoothTicket? = try {

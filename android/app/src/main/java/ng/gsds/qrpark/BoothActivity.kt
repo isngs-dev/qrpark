@@ -15,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
 import ng.gsds.qrpark.databinding.ActivityBoothBinding
 
 /**
@@ -25,9 +26,10 @@ import ng.gsds.qrpark.databinding.ActivityBoothBinding
  * BoothRules.kt; "Paid" only on the backend's word.
  *
  * TERM-1, "Card on terminal": the customer pays in Paystack's app, which may
- * cover this screen or outlive it. This screen opens nothing and reads no
- * result from it (TerminalRules.kt): it asks the backend again when it comes
- * back, and when it is opened anew it asks for the operator's open payment.
+ * cover this screen or outlive it (TerminalRules.kt): this screen asks the
+ * backend again when it comes back, and when it is opened anew it asks for the
+ * operator's open payment. TERM-2: a tap may open Paystack's app
+ * (PaystackApp.kt); how it closed only chooses words here, never "Paid".
  *
  * Held in memory only, never stored or logged: the scanned text (cleared as
  * soon as it is sent), the checkout address, the payment being followed.
@@ -57,6 +59,10 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
     private var onTerminal = false
     private var offer: TerminalOffer? = null
     private var forceQuestion: AlertDialog? = null
+
+    /** TERM-2: how the last opening of Paystack's app went (words only). */
+    private var back: Back? = null
+    private val paystack = registerForActivityResult(PaystackApp.Contract) { back = it }
 
     /** The checkout sheet, while it is open. It has no say over the payment (CheckoutSheet.kt). */
     private var sheet: Dialog? = null
@@ -92,6 +98,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         binding.tryCardAgainButton.setOnClickListener { startCard() }
         binding.terminalButton.setOnClickListener { startTerminal() }
         binding.tryTerminalAgainButton.setOnClickListener { startTerminal() }
+        binding.openPaystackButton.setOnClickListener { openPaystackAgain() }
         binding.sendAgainButton.setOnClickListener { sendAgain() }
         binding.openCheckoutButton.setOnClickListener { openCheckout() }
         binding.cancelPaymentButton.setOnClickListener { cancel(force = false) }
@@ -114,6 +121,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         ScanHand.take()?.let { deliverScan(scanTarget, it) }
         // Back from behind another app: ask at once, not at the next tick (PollGate: never twice).
         if (cardPaymentId != null) startPolling()
+        askPaystack()
     }
 
     override fun onPause() {
@@ -363,7 +371,13 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
 
     // ------------------------------------------------------------ card on terminal (TERM-1)
 
-    /** Our server sends the fee to this booth's terminal. The same key on a retry: never a second payment. */
+    /** This device can open Paystack's app for a payment this server made. Asked each time: an app can be removed. */
+    private fun opensHere() = startsByOpening(offer, PaystackApp.isHere(this))
+
+    /**
+     * Our server makes the payment for this booth's terminal; then this tap opens Paystack's app for it, or, when it
+     * is not on this device, the server has pushed it. The same key on a retry: never a second payment.
+     */
     private fun startTerminal() {
         val t = ticket ?: return
         val attempt = tap.tap(session.username, t.id, PayMethod.TERMINAL) ?: return
@@ -371,8 +385,10 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         hideMethods()
         binding.againRow.visibility = View.GONE
         binding.nextButton.visibility = View.GONE
-        binding.message.setText(R.string.sending_to_terminal)
-        BackendClient.startTerminal(session, attempt) { reply, outcome ->
+        val opening = opensHere()
+        back = null
+        binding.message.setText(if (opening) R.string.starting_on_terminal else R.string.sending_to_terminal)
+        BackendClient.startTerminal(session, attempt, opening) { reply, outcome ->
             tap.answered(attempt, outcome)
             binding.nextButton.visibility = View.VISIBLE
             when (reply) {
@@ -381,6 +397,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
                     if (reply.paymentId == null) showAgain(TERMINAL_START_SERVER_ERROR)
                     else {
                         follow(reply.paymentId, null, resumed = false, terminal = true)
+                        if (opening) openPaystack(toOpen(reply.status, reply.terminal, starting = true))
                         // The start already answers with the payment as a poll does: shown now, and asked again at once.
                         show(reply.paymentId, PollReply.Ok(reply.status, reply.ticket, reply.provider, reply.terminal))
                     }
@@ -390,6 +407,48 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
                 PayReply.NoConnection -> showAgain(TERMINAL_START_NO_CONNECTION)
                 PayReply.ServerError -> showAgain(TERMINAL_START_SERVER_ERROR)
             }
+        }
+    }
+
+    /**
+     * TERM-2: Paystack's app, for one tap and one answer of our server. Not while this screen is behind another one
+     * (the tap is long over then): the button stays.
+     */
+    private fun openPaystack(request: OpenRequest?) {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        back = if (request != null && PaystackApp.open(paystack, request)) null else Back.NOT_OPENED
+    }
+
+    /** The SAME payment in Paystack's app again. The server is asked first: one that was paid or has ended opens nothing. */
+    private fun openPaystackAgain() {
+        val id = cardPaymentId ?: return
+        if (busy) return
+        busy = true
+        binding.openPaystackButton.isEnabled = false
+        binding.message.setText(R.string.checking_payment)
+        BackendClient.checkTerminal(session, id) { reply ->
+            busy = false
+            binding.openPaystackButton.isEnabled = true
+            if (reply == PollReply.SignInAgain) return@checkTerminal openSignIn(ended = true)
+            if (cardPaymentId != id) return@checkTerminal
+            binding.message.text = ""
+            if (reply !is PollReply.Ok) return@checkTerminal run { binding.message.text = PAYSTACK_NOT_REACHED }
+            if (reply.status == "PENDING") openPaystack(toOpen(reply.status, reply.terminal, starting = false))
+            show(id, reply)
+        }
+    }
+
+    /**
+     * TERM-2: back in this app with a terminal payment open: the server asks Paystack now instead of at its next
+     * tick. It opens nothing. No answer here changes nothing: the poll goes on.
+     */
+    private fun askPaystack() {
+        val id = cardPaymentId ?: return
+        if (!onTerminal) return
+        BackendClient.checkTerminal(session, id) { reply ->
+            if (isDestroyed || cardPaymentId != id) return@checkTerminal
+            if (reply == PollReply.SignInAgain) return@checkTerminal openSignIn(ended = true)
+            if (reply is PollReply.Ok) show(id, reply)
         }
     }
 
@@ -405,8 +464,11 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
             binding.sendAgainButton.isEnabled = true
             if (reply == ResendReply.SignInAgain) return@resendTerminal openSignIn(ended = true)
             if (cardPaymentId != id) return@resendTerminal
-            binding.message.text = resendMessage(reply).orEmpty()
-            if (reply is ResendReply.Ok) show(id, reply.payment)
+            binding.message.text = resendMessage(reply, opensHere()).orEmpty()
+            if (reply is ResendReply.Ok) {
+                back = Back.PUSHED
+                show(id, reply.payment)
+            }
         }
     }
 
@@ -435,8 +497,12 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
         val untouched = ticket == null && !busy && binding.resultCard.visibility != View.VISIBLE
         when (val r = resumeOf(current, seenEnded)) {
             is Resume.Follow -> {
+                // Android may have closed this app behind Paystack's: how that one closed is still told, before this answer.
+                val told = back
                 follow(r.paymentId, null, resumed = true, terminal = true)
+                back = told
                 show(r.paymentId, PollReply.Ok("PENDING", current?.ticket, null, current?.terminal))
+                askPaystack()
             }
             is Resume.Paid -> if (untouched) {
                 seenEnded = current?.id
@@ -458,10 +524,12 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
     private fun follow(paymentId: String, url: String?, resumed: Boolean, terminal: Boolean = false) {
         cardPaymentId = paymentId
         onTerminal = terminal
+        back = null
         hideKeyboard()
         binding.resultCard.visibility = View.VISIBLE
         binding.terminalWarning.visibility = View.GONE
         binding.terminalText.visibility = View.GONE
+        binding.openPaystackButton.visibility = View.GONE
         binding.sendAgainButton.visibility = View.GONE
         checkoutUrl = checkoutToOpen(url)
         waitStartedAt = SystemClock.elapsedRealtime()
@@ -534,7 +602,7 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
 
     /** One answer about the followed payment, on the screen. */
     private fun show(id: String, reply: PollReply): CardView {
-        val view = paymentView(reply, SystemClock.elapsedRealtime() - waitStartedAt)
+        val view = paymentView(reply, SystemClock.elapsedRealtime() - waitStartedAt, back, opensHere())
         if (reply is PollReply.Ok) {
             // The open payment may be the other kind than the button that found it (409): the answer says which.
             onTerminal = reply.terminal != null
@@ -555,6 +623,8 @@ class BoothActivity : AppCompatActivity(), ScanScreen, ScanKeyScreen {
                 binding.terminalText.visibility = View.VISIBLE
                 binding.terminalWarning.text = TERMINAL_WAIT_WARNING
                 binding.terminalWarning.visibility = View.VISIBLE
+                binding.openPaystackButton.visibility = if (view.waiting.openAgainOffered) View.VISIBLE else View.GONE
+                binding.sendAgainButton.setText(if (view.waiting.opensHere) R.string.send_to_terminal else R.string.send_again)
                 binding.sendAgainButton.visibility = if (view.waiting.sendAgainOffered) View.VISIBLE else View.GONE
                 binding.cancelPaymentButton.visibility = if (view.waiting.cancelOffered) View.VISIBLE else View.GONE
                 clearPollProblem()

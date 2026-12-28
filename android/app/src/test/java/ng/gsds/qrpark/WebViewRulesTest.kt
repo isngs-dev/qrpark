@@ -79,7 +79,12 @@ class WebViewRulesTest {
     @Test
     fun `WebView is used only in CheckoutSheet, and the browser hand-off is gone`() {
         assertEquals(setOf("CheckoutSheet.kt"), anywhere(Regex("""\bWebView\b""")))
-        assertEquals(emptySet<String>(), anywhere(Regex("""ACTION_VIEW""")))
+        // TERM-2 changed this line: PaystackApp opens Paystack's own app, by its package name and with no address, so never a browser.
+        assertEquals(setOf("PaystackApp.kt"), anywhere(Regex("""ACTION_VIEW""")))
+        val app = java.io.File("src/main/java/ng/gsds/qrpark/PaystackApp.kt").readText()
+        assertEquals(1, Regex("""Intent\(Intent\.ACTION_VIEW\)\.setPackage\(PACKAGE\)""").findAll(app).count())
+        assertEquals(1, Regex("ACTION_VIEW").findAll(app).count())
+        assertEquals(emptySet<String>(), anywhere(Regex("""Intent\(Intent\.ACTION_VIEW,|\.setData\(|\.setDataAndType\(""")))
     }
 
     @Test

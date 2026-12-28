@@ -71,6 +71,7 @@ is added without being listed there.
 | `POST /payments/card` | | | | yes | |
 | `POST /payments/terminal` | | | | yes | |
 | `POST /payments/:id/terminal/resend` | | | | yes (own) | |
+| `POST /payments/:id/terminal/check` | | | | yes (own) | |
 | `GET /payments/options` | | | | yes | |
 | `GET /payments/:id` | | | | yes (own) | |
 | `POST /payments/:id/cancel` | | | | yes (own) | |
@@ -672,6 +673,19 @@ and ended unpaid is asked again for 24 hours after it ended: at every sweep for
 30 minutes, then once in each 15 minutes. An answer we do not understand, a
 refused key, a 404 or no answer changes nothing. There is no webhook. What
 Paystack's app tells ours on the device is never sent here and settles nothing.
+
+### `POST /payments/:id/terminal/check` (PAYMENT_OPERATOR, own) → 200
+
+TERM-2: the operator is back in the booth app from Paystack's app. No body. The
+server asks Paystack about this payment now, on the same verify path as the
+timer, instead of at its next tick, and answers with the payment view.
+
+- Only the caller's own card terminal payment; anything else is 404.
+- Paystack is asked at most once in 5 seconds for each payment (Redis). Sooner,
+  or when the payment has ended, or without Redis: the payment as it is, and
+  nothing is asked. Never an error: the timer goes on by itself.
+- No answer from Paystack changes nothing. PAID follows the rules above, unchanged.
+- Nothing is sent to the terminal, and nothing the device saw is accepted here.
 
 ### `POST /payments/:id/terminal/resend` (PAYMENT_OPERATOR, own, at an in-service BOOTH) → 200
 

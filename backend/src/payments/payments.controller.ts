@@ -96,6 +96,14 @@ export class PaymentsController {
     return this.terminals.resend(actor, id);
   }
 
+  /** TERM-2: the operator is back from Paystack's app: ask Paystack now, not at the next tick of the timer. */
+  @Roles('PAYMENT_OPERATOR')
+  @Post(':id/terminal/check')
+  @HttpCode(200)
+  check(@Param('id') id: string, @CurrentActor() actor: Actor) {
+    return this.terminals.check(actor, id);
+  }
+
   /** TERM-1: what this booth can offer, and this operator's open or just-ended terminal payment. Before ':id'. */
   @Roles('PAYMENT_OPERATOR')
   @Get('options')

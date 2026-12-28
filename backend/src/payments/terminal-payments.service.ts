@@ -37,6 +37,8 @@ import type { Actor } from '../auth/auth.guard';
 
 /** A payment that ended this recently is still shown to the booth after a restart. */
 const JUST_ENDED_MINUTES = 10;
+/** TERM-2: Paystack is asked for a returning operator at most once in this long, for each payment. */
+const CHECK_EVERY_MS = 5_000;
 export const OFFLINE_TEXT = 'The card terminal is offline. Check its power and internet, or take cash or Pay online.';
 export const BUSY_TEXT = 'The card terminal is busy. Finish or cancel what is on its screen, then try again.';
 
@@ -232,6 +234,26 @@ export class TerminalPaymentsService {
     if (presence !== 'free') {
       throw new ServiceUnavailableException('Paystack did not answer about the card terminal. Nothing was sent. Try again, or take cash or Pay online.');
     }
+  }
+
+  // -------------------------------------------------- back in the booth app
+
+  /**
+   * TERM-2: the operator is back from Paystack's app. Their own PENDING
+   * payment is verified now, on the path the timer uses (verifyAndApply): only
+   * Paystack's exact answer makes it PAID, and no answer changes nothing. Too
+   * soon, ended, or without Redis: the payment is only shown, as GET does.
+   */
+  async check(actor: Actor, id: string): Promise<PaymentView> {
+    const siteId = await this.site.getId();
+    const find = () => this.prisma.payment.findFirst({ where: { id, siteId, operatorId: actor.id, provider: 'PAYSTACK_TERMINAL', ticketId: { not: null } } });
+    const payment = UUID.test(id) ? await find() : null;
+    if (!payment) throw new NotFoundException('Unknown payment');
+    if (payment.status !== 'PENDING' || !(await this.lock.once(`payment:check:${id}`, CHECK_EVERY_MS))) {
+      return this.payments.view(this.prisma, payment);
+    }
+    await this.settlement.verifyAndApply(payment.reference);
+    return this.payments.view(this.prisma, (await find())!);
   }
 
   // ------------------------------------------------------------ send again
