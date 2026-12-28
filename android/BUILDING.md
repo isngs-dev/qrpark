@@ -329,3 +329,22 @@ already installed. Lose the key and every device has to uninstall the app
 
 Sign in with a test account from the seed (`entry-1` for Entry mode). Test
 passwords live only in your own `backend/.env`.
+
+## The fake Paystack app (TERM-2, emulator only)
+
+`android/fake-paystack` is a **fake** of Paystack's terminal app, to test how our
+booth app behaves around it. It has Paystack's package name
+(`com.paystack.pos`), so it must never be installed on a real terminal; on
+anything but the emulator it closes at once. It takes no card and no money: its
+buttons tell a test's fake Paystack at `10.0.2.2:3101` who paid, and choose what
+goes back to our app.
+
+It is a Gradle build of its own. Our build does not name it, so it is never in
+our APK and never written to the private APK folder:
+
+```
+gradle -p android/fake-paystack assembleDebug
+```
+
+It needs `sdk.dir` in `android/fake-paystack/local.properties` (git-ignored). It
+proves our side only, never how Paystack's real app behaves.

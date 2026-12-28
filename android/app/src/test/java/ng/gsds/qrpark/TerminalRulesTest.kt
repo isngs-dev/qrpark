@@ -392,6 +392,15 @@ class TerminalRulesTest {
         assertTrue(Regex("""android:name="\.BoothActivity" android:exported="false"""").containsMatchIn(m))
     }
 
+    @Test
+    fun `P13 the fake Paystack app is no part of this build - a Gradle build of its own, emulator only, no way to private-apks`() {
+        for (f in listOf("../settings.gradle.kts", "../build.gradle.kts", "build.gradle.kts")) assertFalse(f, Regex("fake", RegexOption.IGNORE_CASE).containsMatchIn(File(f).readText()))
+        val fake = File("../fake-paystack")
+        assertTrue(File(fake, "settings.gradle.kts").isFile)
+        assertFalse(Regex("""includeBuild|apkDir|private-apks|qrpark\.release|Copy""").containsMatchIn(File(fake, "build.gradle.kts").readText() + File(fake, "settings.gradle.kts").readText()))
+        assertTrue(File(fake, "src/main/java/ng/gsds/fakepaystack/FakeActivity.kt").readText().contains("""if (Build.HARDWARE !in setOf("ranchu", "goldfish")) return finish()"""))
+    }
+
     private fun sources() = File("src").walkTopDown().filter { it.extension == "kt" && !Regex("""src[/\\](test|androidTest)""").containsMatchIn(it.path) }.toList()
     private fun strip(src: String) = src.replace(Regex("""/\*[\s\S]*?\*/"""), "").replace(Regex("""(?m)//.*$"""), "")
 

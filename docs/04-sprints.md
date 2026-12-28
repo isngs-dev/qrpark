@@ -288,7 +288,8 @@ at a time, each reviewed before the next:
 2. Booth app: the manifest's `queries` entry, opening on a tap, the screens for
    every way back, the push when Paystack's app is missing or refuses. The server
    asks Paystack at once when the operator is back (`terminal/check`).
-3. A fake Paystack app and the emulator checks.
+3. A fake Paystack app (`android/fake-paystack`, its own Gradle build, emulator
+   only, never in our APK) and the 10 emulator checks with it.
 
 The first real payment only with the owner's written go. How Paystack answers
 after a decline or a cancel is not known: until it is, an answer we do not
