@@ -15,12 +15,15 @@ test('the limits: 5 per username+address pair, 20 per username, 30 per address, 
 test('keys hold hashes, never the username or the address, and differ per site', () => {
   const k = keys('adebayo.entry', '203.0.113.7');
   for (const key of [k.pair, k.user, k.ip]) {
-    assert.doesNotMatch(key, /adebayo|entry|203|113/);
+    // Whole names only: a random hash may well contain "203" or "113", but never a dot or these letters.
+    for (const plain of ['adebayo', 'entry', '203.0.113.7']) assert.ok(!key.includes(plain), `${key} holds ${plain}`);
     assert.match(key, /^qp:login:(pair|user|ip):[0-9a-f]{32}(:[0-9a-f]{32})?$/);
   }
   assert.ok(k.pair.startsWith(`qp:login:pair:${k.user.split(':')[3]}:`), 'pair keys start with the username hash (so a reset can clear them)');
   assert.notEqual(keys('adebayo.entry', '203.0.113.7', 'site-2').user, k.user);
   assert.equal(keys(' Adebayo.Entry ', '203.0.113.7').user, k.user, 'the username is normalised before hashing');
+  const other = throttleKeys('another secret', 'site-1', 'adebayo.entry', '203.0.113.7');
+  assert.ok(other.user !== k.user && other.ip !== k.ip, 'keyed: without the secret a hash cannot be guessed from the address or the username');
 });
 
 test('one message for every throttled sign-in, naming no username', () => {
