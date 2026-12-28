@@ -557,13 +557,15 @@ export class PaymentsService {
 
   /** TERM-1: for the waiting screen. The waits are counted by the database clock, never by the device. */
   private async terminalView(db: Db, id: string): Promise<TerminalView> {
-    const [r] = await db.$queryRaw<Array<{ mode: 'test' | 'live'; name: string | null; sent_at: Date | null; delivered: boolean; cancel_in: number; resend_in: number }>>`
+    const [r] = await db.$queryRaw<Array<{ mode: 'test' | 'live'; name: string | null; sent_at: Date | null; delivered: boolean; cancel_in: number; resend_in: number; offline_ref: string | null }>>`
       SELECT p.terminal_mode AS mode, g.card_terminal_name AS name, p.terminal_pushed_at AS sent_at, p.terminal_delivered_at IS NOT NULL AS delivered,
              GREATEST(0, ceil(extract(epoch FROM p.created_at - now()) + ${CANCEL_AFTER_SECONDS}::int))::int AS cancel_in,
-             GREATEST(0, ceil(COALESCE(extract(epoch FROM p.terminal_pushed_at - now()) + ${RESEND_AFTER_SECONDS}::int, 0)))::int AS resend_in
-        FROM payment p LEFT JOIN gate g ON g.site_id = p.site_id AND g.card_terminal_id = p.terminal_id
+             GREATEST(0, ceil(COALESCE(extract(epoch FROM p.terminal_pushed_at - now()) + ${RESEND_AFTER_SECONDS}::int, 0)))::int AS resend_in,
+             CASE WHEN p.status = 'PENDING' AND p.terminal_pushed_at IS NOT NULL AND now() < p.created_at + make_interval(mins => s.payment_window_minutes)
+                  THEN p.terminal_offline_ref END AS offline_ref
+        FROM payment p JOIN site_setting s ON s.site_id = p.site_id LEFT JOIN gate g ON g.site_id = p.site_id AND g.card_terminal_id = p.terminal_id
        WHERE p.id = ${id}::uuid`;
-    return { mode: r.mode, terminalName: r.name, sentAt: r.sent_at, delivered: r.delivered, cancelInSeconds: r.cancel_in, resendInSeconds: r.resend_in };
+    return { mode: r.mode, terminalName: r.name, sentAt: r.sent_at, delivered: r.delivered, offlineReference: r.offline_ref, cancelInSeconds: r.cancel_in, resendInSeconds: r.resend_in };
   }
 }
 
@@ -591,6 +593,12 @@ export interface TerminalView {
   sentAt: Date | null;
   /** The terminal received the last push. It says nothing about the money. */
   delivered: boolean;
+  /**
+   * TERM-2: Paystack's own reference of this request, with which the booth app
+   * opens Paystack's app. Only once the request was given out, while PENDING
+   * and inside the payment window; every view is the operator's own payment. Never logged.
+   */
+  offlineReference: string | null;
   cancelInSeconds: number;
   resendInSeconds: number;
 }

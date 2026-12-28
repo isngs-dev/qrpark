@@ -279,6 +279,16 @@ before the next:
    front or ours was closed; a new APK. Tried on the emulator with a fake
    terminal; `docs/morefun/term1-device-checklist.md` is for the real one.
 
+**TERM-2 — the booth app opens Paystack's app** (approved 2026-12-28), so the
+operator does not switch apps by hand; the push stays as the fallback. One step
+at a time, each reviewed before the next:
+
+1. Server: `via: "app"` (the request made and saved, nothing pushed), its
+   reference for its own operator only; the rule in CLAUDE.md. No migration.
+2. Booth app: the manifest's `queries` entry, opening on a tap, the screens for
+   every way back, the push when Paystack's app is missing or refuses.
+3. A fake Paystack app and the emulator checks.
+
 The first real payment only with the owner's written go. How Paystack answers
 after a decline or a cancel is not known: until it is, an answer we do not
 understand changes nothing.

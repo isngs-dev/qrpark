@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Headers, HttpCode, Param, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
-import { IsBoolean, IsOptional, IsString, Matches, MaxLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength, ValidateIf } from 'class-validator';
 import { CurrentActor, Roles, type Actor } from '../auth/auth.guard';
 import { deviceRef } from '../device-id';
 import { PaymentsService } from './payments.service';
@@ -24,6 +24,13 @@ class BoothPaymentDto {
 
   @IsString() @Matches(IDEMPOTENCY_KEY_PATTERN, { message: 'idempotencyKey must be 16-100 of A-Z a-z 0-9 _ -' })
   idempotencyKey!: string;
+}
+
+class TerminalPaymentDto extends BoothPaymentDto {
+  /** TERM-2: the booth app opens Paystack's app itself, so nothing is pushed. Without it: pushed. */
+  @ValidateIf((o: TerminalPaymentDto) => o.via !== undefined)
+  @IsIn(['app'], { message: 'via must be app' })
+  via?: 'app';
 }
 
 class CancelDto {
@@ -71,7 +78,7 @@ export class PaymentsController {
   @Roles('PAYMENT_OPERATOR')
   @Post('terminal')
   async terminal(
-    @Body() body: BoothPaymentDto,
+    @Body() body: TerminalPaymentDto,
     @Headers('x-device-id') device: string | undefined,
     @CurrentActor() actor: Actor,
     @Res({ passthrough: true }) res: Response,

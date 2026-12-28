@@ -63,8 +63,8 @@ test('E1 start: PENDING, the ticket fee, this booth\'s terminal and mode; the ti
   assert.deepEqual([body.terminal.mode, body.terminal.terminalName, body.terminal.delivered], ['test', 'Booth terminal', false]);
   assert.ok(body.terminal.cancelInSeconds > 50 && body.terminal.cancelInSeconds <= 60);
   assert.deepEqual(t.terminal.calls.map((c) => c.split(' ')[0]), ['presence', 'request', 'push']);
-  // Nothing that could be typed into a terminal, or that names a key or token, leaves the backend.
-  for (const secret of [payment.terminalOfflineRef!, payment.gatewayReference!, ticket.token]) assert.ok(!JSON.stringify(body).includes(secret));
+  // Paystack's request code and the ticket's token never leave the backend; the offline reference: O3.
+  for (const secret of [payment.gatewayReference!, ticket.token]) assert.ok(!JSON.stringify(body).includes(secret));
 });
 
 test('E2 the fee is the ticket\'s snapshot after a price change; an amount or terminal sent by the app is refused', async () => {
@@ -469,4 +469,169 @@ test('E25 no offline reference, request code or ticket token in any log line of 
   for (const secret of [payment.terminalOfflineRef!, payment.gatewayReference!, ticket.token, 'CUS_test1']) {
     assert.ok(!t.logs.some((l) => l.includes(secret)), secret);
   }
+});
+
+// ---------------------------------------------- TERM-2: opened by the booth app
+
+/** The booth app opens Paystack's app itself: the server makes the request and pushes nothing. */
+async function opened(ticket?: Awaited<ReturnType<typeof makeTicket>>) {
+  const of = ticket ?? (await makeTicket(t));
+  const res = await start(of.id, { extra: { via: 'app' } });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return { ticket: of, payment: await row(res.body.id), body: res.body };
+}
+const see = async (id: string, user = booth()) => as(t, user, 'GET', `/payments/${id}`);
+
+test('O1 via "app": the same checks, row and saved request, but NO push; the answer has the server\'s amount and the reference', async () => {
+  const { ticket, payment, body } = await opened();
+  assert.deepEqual(t.terminal.calls.map((c) => c.split(' ')[0]), ['presence', 'request']);
+  assert.deepEqual(
+    [payment.status, payment.provider, payment.amountKobo, payment.terminalId, payment.terminalMode, payment.terminalEventId, payment.terminalDeliveredAt],
+    ['PENDING', 'PAYSTACK_TERMINAL', ticket.feeKobo, TERMINAL, 'test', null, null],
+  );
+  const request = t.terminal.request(payment);
+  assert.deepEqual([body.amountKobo, body.terminal.offlineReference], [request.amount, request.offline_reference]);
+  assert.equal(body.amountKobo, ticket.feeKobo);
+  assert.ok(payment.terminalPushedAt && body.terminal.sentAt, 'given out: recorded before the answer');
+  assert.equal(body.terminal.delivered, false);
+  assert.equal((await ticketRow(ticket.id)).paymentStatus, 'UNPAID');
+  // The fake's offline reference contains its request id, so it is taken out before looking.
+  const rest = JSON.stringify(body).replace(payment.terminalOfflineRef!, '');
+  for (const secret of [payment.gatewayReference!, payment.terminalRequestId!, ticket.token]) assert.ok(!rest.includes(secret));
+});
+
+test('O2 without via: pushed as before, so an older app keeps working; options says that opening is supported', async () => {
+  const { payment } = await started();
+  assert.deepEqual(pushes(), [`push ${TERMINAL} ${payment.terminalRequestId}`]);
+  assert.equal((await as(t, booth(), 'GET', '/payments/options')).body.terminal.canOpen, true);
+});
+
+test('O3 the reference: only to the payment\'s own operator, only while PENDING and inside the payment window', async () => {
+  const { payment } = await opened();
+  const ref = payment.terminalOfflineRef!;
+  assert.equal((await see(payment.id)).body.terminal.offlineReference, ref);
+  assert.equal((await as(t, booth(), 'GET', '/payments/options')).body.current.terminal.offlineReference, ref, 'found again after a restart');
+  const other = await addBoothOperator(t, `op.${Date.now()}`);
+  const theirs = [await see(payment.id, other.id), await as(t, other.id, 'GET', '/payments/options'), await see(payment.id, t.users.admin.id)];
+  const taken = await start(payment.ticketId!, { user: other.id, extra: { via: 'app' } });
+  assert.equal(taken.status, 409);
+  for (const res of [...theirs, taken]) assert.ok(!JSON.stringify(res.body).includes(ref));
+  await agePayment(t, payment.id, 6);
+  const late = await see(payment.id);
+  assert.deepEqual([late.body.status, late.body.terminal.offlineReference], ['PENDING', null], 'past the window: not opened again');
+  await settlement.verifyAndApply(payment.reference);
+  const over = await see(payment.id);
+  assert.deepEqual([over.body.status, over.body.terminal.offlineReference], ['ABANDONED', null]);
+  const paid = await opened();
+  t.terminal.pay(paid.payment);
+  await settlement.verifyAndApply(paid.payment.reference);
+  const done = await see(paid.payment.id);
+  assert.deepEqual([done.body.status, done.body.terminal.offlineReference], ['SUCCESS', null]);
+});
+
+test('O4 a request that is not saved as given out is never shown, and a failed one gives no reference', async () => {
+  const ticket = await makeTicket(t);
+  let during: Awaited<ReturnType<typeof see>> | null = null;
+  t.terminal.onCreate = async (r) => {
+    during = await see((await rowsOf(ticket.id))[0].id);
+    return { outcome: 'accepted', data: { ...r, amount: r.amount + 1 } };
+  };
+  const res = await start(ticket.id, { extra: { via: 'app' } });
+  assert.equal(res.status, 502);
+  assert.equal(during!.body.terminal.offlineReference, null);
+  const [payment] = await rowsOf(ticket.id);
+  assert.deepEqual([payment.status, payment.terminalPushedAt, payment.terminalOfflineRef], ['ABANDONED', null, null]);
+  assert.equal(pushes().length, 0);
+});
+
+test('O5 via is "app" or nothing, only on this route; an amount is still refused; the switch still rules', async () => {
+  const ticket = await makeTicket(t);
+  for (const extra of [{ via: 'push' }, { via: null }, { via: true }, { via: ['app'] }, { via: 'app', amountKobo: ticket.feeKobo }, { via: 'app', offlineReference: '46' }]) {
+    assert.equal((await start(ticket.id, { extra })).status, 400, JSON.stringify(extra));
+  }
+  for (const route of ['cash', 'card']) {
+    assert.equal((await as(t, booth(), 'POST', `/payments/${route}`, { ticketId: ticket.id, idempotencyKey: newKey(), via: 'app' })).status, 400, route);
+  }
+  await t.prisma.siteSetting.update({ where: { siteId: t.siteId }, data: { terminalPaymentsEnabled: false } });
+  assert.equal((await start(ticket.id, { extra: { via: 'app' } })).status, 409);
+  assert.equal((await rowsOf(ticket.id)).length, 0);
+  assert.equal(t.terminal.calls.length, 0);
+});
+
+test('O6 a double tap and a repeat after a lost answer: one payment, one request, the same reference, no push', async () => {
+  const ticket = await makeTicket(t);
+  const key = newKey();
+  const both = await Promise.all([start(ticket.id, { key, extra: { via: 'app' } }), start(ticket.id, { key, extra: { via: 'app' } })]);
+  const again = await start(ticket.id, { key, extra: { via: 'app' } });
+  assert.equal(again.status, 200);
+  const [payment, ...more] = await rowsOf(ticket.id);
+  assert.equal(more.length, 0);
+  assert.ok(both.some((r) => r.status === 201));
+  assert.deepEqual([again.body.id, again.body.terminal.offlineReference], [payment.id, payment.terminalOfflineRef]);
+  assert.equal(t.terminal.calls.filter((c) => c.startsWith('request ')).length, 1);
+  assert.equal(pushes().length, 0);
+});
+
+test('O7 PAID only from the verify answer: what the app saw changes nothing; then the exact amount pays it', async () => {
+  const { payment, ticket } = await opened();
+  await settlement.verifyAndApply(payment.reference);
+  assert.deepEqual([(await see(payment.id)).body.status, (await ticketRow(ticket.id)).paymentStatus], ['PENDING', 'UNPAID']);
+  Object.assign(t.terminal.request(payment), { paid: true, status: 'success', pending_amount: 0, amount: payment.amountKobo - 100 });
+  await settlement.verifyAndApply(payment.reference);
+  assert.equal((await ticketRow(ticket.id)).paymentStatus, 'UNPAID', 'another amount');
+  await clearPending(t, booth());
+  const good = await opened();
+  t.terminal.pay(good.payment);
+  await settlement.verifyAndApply(good.payment.reference);
+  assert.deepEqual([(await row(good.payment.id)).status, (await ticketRow(good.ticket.id)).paymentStatus], ['SUCCESS', 'PAID']);
+});
+
+test('O8 "Send to terminal" is the fallback: the SAME request pushed, after 10 seconds, asked first; one payment', async () => {
+  const { payment, ticket } = await opened();
+  assert.equal((await resend(payment.id)).status, 409, 'too soon');
+  await ageSeconds(payment.id, 11);
+  assert.equal((await resend(payment.id)).status, 200);
+  assert.deepEqual(pushes(), [`push ${TERMINAL} ${payment.terminalRequestId}`]);
+  assert.equal(t.terminal.calls.filter((c) => c.startsWith('request ')).length, 1);
+  assert.ok((await row(payment.id)).terminalEventId);
+  await ageSeconds(payment.id, 11);
+  t.terminal.pay(payment);
+  const paid = await resend(payment.id);
+  assert.deepEqual([paid.body.status, pushes().length, (await rowsOf(ticket.id)).length], ['SUCCESS', 1, 1]);
+});
+
+test('O9 cancel of an opened payment asks the terminal and Paystack, though nothing was pushed: busy stops it, paid is PAID', async () => {
+  const { payment } = await opened();
+  await ageSeconds(payment.id, 61);
+  t.terminal.presence = 'busy';
+  assert.equal((await cancel(payment.id, true)).status, 409);
+  t.terminal.presence = 'free';
+  t.terminal.calls.length = 0;
+  const res = await cancel(payment.id);
+  assert.deepEqual([res.body.outcome, t.terminal.calls.map((c) => c.split(' ')[0])], ['CANCELLED', ['presence', 'verify']]);
+  assert.equal(res.body.payment.terminal.offlineReference, null);
+  const paid = await opened();
+  await ageSeconds(paid.payment.id, 61);
+  t.terminal.pay(paid.payment);
+  assert.equal((await cancel(paid.payment.id, true)).body.outcome, 'ALREADY_PAID');
+  assert.equal((await ticketRow(paid.ticket.id)).paymentStatus, 'PAID');
+});
+
+test('O10 an opened payment that ended and is paid later: PAID; and a new try asks about it first', async () => {
+  const { payment, ticket } = await opened();
+  await agePayment(t, payment.id, 6);
+  await settlement.verifyAndApply(payment.reference);
+  assert.equal((await row(payment.id)).status, 'ABANDONED');
+  t.terminal.pay(payment);
+  const again = await start(ticket.id, { extra: { via: 'app' } });
+  assert.deepEqual([again.status, (await ticketRow(ticket.id)).paymentStatus, (await rowsOf(ticket.id)).length], [409, 'PAID', 1]);
+});
+
+test('O11 no reference, request code or token in any log line of an opened payment', async () => {
+  const { payment, ticket } = await opened();
+  await see(payment.id);
+  t.terminal.pay(payment);
+  await settlement.verifyAndApply(payment.reference);
+  assert.ok(t.logs.some((l) => l.includes(payment.reference) && l.includes('to be opened by the app')));
+  for (const secret of [payment.terminalOfflineRef!, payment.gatewayReference!, ticket.token]) assert.ok(!t.logs.some((l) => l.includes(secret)));
 });

@@ -620,13 +620,21 @@ TERM-1, "Card on terminal". Our server makes a Paystack payment request for the
 ticket's fee and sends it to this booth's own terminal; the customer pays in
 Paystack's app there. The body is the same as for cash and card; an amount, a
 terminal id or a mode is refused (400). The answer never shows Paystack's
-request code or offline reference.
+request code.
+
+TERM-2: an optional `"via": "app"` means that the booth app opens Paystack's app
+itself. Every check, the row and the saved request are the same, but **nothing
+is pushed**; the app opens Paystack's app with this answer's own `amountKobo`
+and `terminal.offlineReference`, unchanged. Any other value of `via` is 400.
+Without it the request is pushed, so an older app keeps working. The fallback
+when Paystack's app does not open or take it is `terminal/resend`, below: the
+same request, pushed.
 
 The order: idempotency key; the per-operator lock; no other payment open for
 the operator, the ticket or the terminal; the ticket's earlier terminal
 requests asked about once more; the terminal online and free; the PENDING row
 (the fee snapshot, the terminal, the mode); the request; the request **saved**;
-then the push.
+then the push (not with `via`).
 
 | What happens | Answer | The payment |
 |---|---|---|
@@ -638,14 +646,20 @@ then the push.
 | no answer to the request | 503 `paymentId` | ABANDONED, never sent |
 | the push is refused | 502 `paymentId` | ABANDONED (still re-checked) |
 | no answer to the push | 201, `terminal.delivered: false` | PENDING, checked within seconds |
-| sent | 201 | PENDING |
+| sent, or made for the app to open (`via`) | 201 | PENDING |
 
 The payment view of every route has `terminal`: `null` for other payments, else
 
 ```json
 { "mode": "test", "terminalName": "Booth 1", "sentAt": "...", "delivered": true,
-  "cancelInSeconds": 41, "resendInSeconds": 0 }
+  "offlineReference": "4634337895939", "cancelInSeconds": 41, "resendInSeconds": 0 }
 ```
+
+`offlineReference` (TERM-2): Paystack's reference of this request, for opening
+Paystack's app. Only in the operator's own payment, only while it is PENDING,
+inside the payment window and already saved as given out; else `null`. Never
+logged, never in the portal. It is not proof of anything. `sentAt`: when the
+request was last given out, by a push or to the app.
 
 `delivered`: the terminal received the last push (asked about 3 and 8 seconds
 after it). It says nothing about the money. The waits are counted by the
@@ -656,7 +670,8 @@ database clock.
 inside the payment window, then by the 2-minute sweep. A payment that was sent
 and ended unpaid is asked again for 24 hours after it ended: at every sweep for
 30 minutes, then once in each 15 minutes. An answer we do not understand, a
-refused key, a 404 or no answer changes nothing. There is no webhook.
+refused key, a 404 or no answer changes nothing. There is no webhook. What
+Paystack's app tells ours on the device is never sent here and settles nothing.
 
 ### `POST /payments/:id/terminal/resend` (PAYMENT_OPERATOR, own, at an in-service BOOTH) → 200
 
@@ -679,11 +694,13 @@ Android may have closed ours). Asks nothing of Paystack.
 ```json
 { "cash": { "offered": true },
   "online": { "offered": true, "reason": null },
-  "terminal": { "offered": true, "reason": null, "mode": "test", "terminalName": "Booth 1" },
+  "terminal": { "offered": true, "reason": null, "mode": "test", "terminalName": "Booth 1", "canOpen": true },
   "current": null }
 ```
 
 `reason` is a plain sentence when it is not offered; `current` is a payment view.
+`canOpen` (TERM-2): this server accepts `"via": "app"`. An app must not send `via` to a
+server that does not say so (it would be 400).
 
 ### `GET /payments/:id` (PAYMENT_OPERATOR, own) → 200
 

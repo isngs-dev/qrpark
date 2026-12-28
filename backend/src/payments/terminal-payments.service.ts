@@ -22,6 +22,11 @@ import type { Actor } from '../auth/auth.guard';
  * PaymentsService.startCard, and with its helpers. Cancel is
  * PaymentsService.cancel, shared with Pay online.
  *
+ * TERM-2: with via "app" the booth app opens Paystack's app itself with this
+ * request's reference, and nothing is pushed; the push (Send again) is the
+ * fallback. terminal_pushed_at then means "given out", so the checks, the
+ * cancel and the 24-hour re-check treat both the same.
+ *
  * NOTHING HERE MAKES A TICKET PAID. Only the settlement does, from Paystack's
  * verify answer (settlement.service.ts).
  *
@@ -71,7 +76,7 @@ export class TerminalPaymentsService {
     return {
       cash: { offered: true },
       online: { offered: reason === null, reason },
-      terminal: { offered: offer.reason === null, reason: offer.reason, mode: this.gateways.terminal().mode(), terminalName: gate.cardTerminalName },
+      terminal: { offered: offer.reason === null, reason: offer.reason, mode: this.gateways.terminal().mode(), terminalName: gate.cardTerminalName, canOpen: true },
       current: last ? await this.payments.view(this.prisma, await this.prisma.payment.findUniqueOrThrow({ where: { id: last.id } })) : null,
     };
   }
@@ -91,7 +96,7 @@ export class TerminalPaymentsService {
 
   // ----------------------------------------------------------------- start
 
-  async start(actor: Actor, input: BoothInput, deviceRef: string): Promise<{ created: boolean; payment: PaymentView }> {
+  async start(actor: Actor, input: BoothInput & { via?: 'app' }, deviceRef: string): Promise<{ created: boolean; payment: PaymentView }> {
     const siteId = await this.site.getId();
     const terminal = this.gateways.terminal();
     const gate = await locationFor(this.prisma, actor, siteId, 'BOOTH');
@@ -181,12 +186,19 @@ export class TerminalPaymentsService {
           return failed('the terminal request did not match', () => this.nothingSent(502, 'Paystack answered with a different payment.', payment.id));
         }
 
-        // SAVED BEFORE IT IS SENT, in its own committed update.
+        // SAVED BEFORE IT IS SENT (or its reference given to the app), in its own committed update.
         const ready = await this.prisma.$executeRaw`
           UPDATE payment SET gateway_reference = ${saved.code}, terminal_request_id = ${saved.id}, terminal_offline_ref = ${saved.offlineRef},
                  terminal_pushed_at = now(), updated_at = now()
            WHERE id = ${payment.id}::uuid AND status = 'PENDING'`;
         if (ready !== 1) throw new ConflictException('This payment has ended. Nothing was sent to the terminal; start again.');
+
+        const answer = async () => ({ created: true, payment: await this.payments.view(this.prisma, await this.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } })) });
+        if (input.via === 'app') {
+          await this.payments.scheduleChecks(siteId, reference, 'accepted', 'PAYSTACK_TERMINAL');
+          this.logger.log(`Terminal payment ${reference} made at ${gate.code} by ${actor.id}, to be opened by the app; nothing pushed`);
+          return answer();
+        }
 
         const pushed = await terminal.push(terminalId, { requestId: saved.id, offlineRef: saved.offlineRef, reference });
         if (pushed.outcome === 'refused') {
@@ -194,8 +206,7 @@ export class TerminalPaymentsService {
         }
         await this.afterPush(siteId, payment.id, reference, pushed);
         this.logger.log(`Terminal payment ${reference} sent to ${gate.code} by ${actor.id}${pushed.outcome === 'unknown' ? ' (no answer: it may have arrived)' : ''}`);
-        const now = await this.prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
-        return { created: true, payment: await this.payments.view(this.prisma, now) };
+        return answer();
       },
       'take this payment',
     );

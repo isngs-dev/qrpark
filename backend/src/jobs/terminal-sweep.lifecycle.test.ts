@@ -95,6 +95,19 @@ test('W4 one that was never pushed is not re-asked', async () => {
   assert.equal(asks(payment.reference), 0);
 });
 
+test('W7 TERM-2: one the booth app opened, never pushed, is re-asked for 24 hours like a pushed one', async () => {
+  const ticket = await makeTicket(t);
+  const res = await as(t, t.users.booth.id, 'POST', '/payments/terminal', { ticketId: ticket.id, idempotencyKey: newKey(), via: 'app' });
+  assert.equal(res.status, 201);
+  assert.ok(!t.terminal.calls.some((c) => c.startsWith('push ')));
+  const payment = await row(res.body.id);
+  await ended(payment.id, 60 * 23 + 45);
+  t.terminal.pay(payment);
+  await jobs.sweep();
+  assert.equal((await row(payment.id)).status, 'SUCCESS');
+  assert.equal((await t.prisma.ticket.findUniqueOrThrow({ where: { id: ticket.id } })).paymentStatus, 'PAID');
+});
+
 test('W5 delivery: recorded when Paystack says so, once; no answer or "no" records nothing', async () => {
   const { payment } = await started();
   for (const answer of [null, false]) {

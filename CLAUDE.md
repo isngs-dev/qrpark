@@ -382,9 +382,9 @@ PASS-2 (payment link), PASS-4.
     created (its checkout lasts 40).
   - A terminal's own result is never proof of payment.
 - **Card terminal** (TERM-1, decided 2026-12-23): our server makes a Paystack
-  payment request for the ticket's exact fee and pushes it to the booth's own
-  Paystack terminal (Terminal API); the customer pays in Paystack's own app
-  there. Provider PAYSTACK_TERMINAL, method TERMINAL, tickets only, never a
+  payment request for the ticket's exact fee, for the booth's own Paystack
+  terminal: opened there by our app, or pushed (Terminal API); the customer
+  pays in Paystack's own app there. Provider PAYSTACK_TERMINAL, method TERMINAL, tickets only, never a
   pass. The terminals belong to **E-Parking Solution's** Paystack business:
   another business and another key than Pay online. The money settles there and
   a refund is made in that dashboard.
@@ -393,6 +393,14 @@ PASS-2 (payment link), PASS-4.
     our kobo as a whole number, nothing pending, NGN, and the mode (test or
     live) stored on the payment. The database checks it too. No webhook, no
     terminal screen, no receipt and no operator's word settles it.
+  - **Our app may open Paystack's app** (TERM-2, decided 2026-12-28) for a
+    request our server made and saved: only on the operator's tap, with the
+    server's own amount and the request's offline reference, both unchanged.
+    It reads no result as proof and holds no card data. Opening comes first
+    and nothing is pushed then; the push of the SAME request is the fallback
+    (Paystack's app missing, refusing or not opening). The offline reference
+    goes only to the payment's own operator, only while it is PENDING and
+    inside the payment window, and is never stored or logged by the app.
   - **An unknown or unexpected answer changes nothing** (no answer, a refused
     key, 404, a missing field, a word we do not know), whatever the window
     says; we ask again. Part, over or wrong-currency money goes to the
@@ -401,8 +409,8 @@ PASS-2 (payment link), PASS-4.
   - Whatever the customer used on the terminal (card, transfer, USSD) is
     recorded as "Paid on terminal" once the exact amount is confirmed.
   - One terminal per booth, set by the admin; one PENDING payment per
-    terminal. The request is saved before it is pushed. Send again pushes the
-    SAME request, never a new one.
+    terminal. The request is saved before it is pushed or opened. Send again
+    pushes the SAME request, never a new one.
   - OFF by default: an ADMIN switches it on in the Admin Portal. While the
     terminal key is live, a test-mode Pay online is refused.
   - Bank transfer (job TRANSFER-1): ONE Monnify checkout offers card and
@@ -496,8 +504,10 @@ PASS-2 (payment link), PASS-4.
   service action `com.morefun.ysdk.service` resolves and login succeeds),
   never by model or package name. Scanning there is CameraX only. Card
   payment is the server's gateway checkout (Paystack or Monnify) or TERM-1:
-  Paystack's own app on the same terminal takes the payment our server pushed
-  there; our app never starts or reads a card payment. Limits:
+  Paystack's own app on the same terminal takes the payment our server made.
+  Our app may open Paystack's app for a request our server made (TERM-2); it
+  sends the server's own amount and reference, reads no result as proof, and
+  holds no card data. Limits:
   - Only these YSDK parts: DeviceServiceEngine login (workmode 0, PAD mode,
     only; never payment mode), logout, getDevInfo, getMultipleAppPrinter;
     MultipleAppPrinter.printImage; OnPrintListener; PrinterConfig. Nothing
